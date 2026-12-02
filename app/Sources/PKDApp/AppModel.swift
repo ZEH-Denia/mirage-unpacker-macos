@@ -132,6 +132,8 @@ final class AppModel: ObservableObject {
     /// 本次导出目标目录的「导出前是否已存在」快照：只有导出前不存在的目录才登记为 owned，
     /// 已存在的目录只登记 legacy 身份绑定（避免把用户预存目录接管为可清理产物）。
     private var pendingExportTargets: [UUID: (url: URL, eligibility: ExportEligibility)] = [:]
+    /// 最近一次存储扫描使用的归属快照：逐项检查旧产物时用于确认「没有新的归属记录」。
+    private var storageOwnershipSnapshot: OutputOwnershipSnapshot = .empty
     /// 日志检查器的控制器放在这里，菜单栏「清空日志」才能拿到它
     let logController = LogController()
 
@@ -937,6 +939,11 @@ final class AppModel: ObservableObject {
         storageItems.filter(\.isTrashable)
     }
 
+    /// 可逐项检查的旧产物（有 PKD 成功历史、但缺少新版归属证据）。不参与全选/批量。
+    var storageLegacyReviewItems: [StorageItem] {
+        storageItems.filter(\.canReviewLegacy)
+    }
+
     var selectedStorageBytes: Int64 {
         selectedStorageItems.reduce(0) { $0 + $1.sizeBytes }
     }
@@ -978,6 +985,7 @@ final class AppModel: ObservableObject {
         // 输出目录被改过时，旧产物不在当前根目录下，靠历史记录把它们捞出来
         let historyPaths = history.entries.values.map { $0.outputPath }
         let ownership = ownershipStore.snapshot(legacyPaths: historyPaths)
+        self.storageOwnershipSnapshot = ownership
 
         Task { [weak self] in
             let scanned = await Task.detached(priority: .userInitiated) {
@@ -1010,7 +1018,7 @@ final class AppModel: ObservableObject {
                             planID: plan.id,
                             items: auditItems(plan.items),
                             roots: storageRootMap(),
-                            note: plan.rejections.isEmpty ? nil : "rejected=\(plan.rejections.count)")
+                            note: "mode=\(plan.mode.rawValue)" + (plan.rejections.isEmpty ? "" : " rejected=\(plan.rejections.count)"))
 
         guard !plan.items.isEmpty else {
             pendingStoragePlan = nil
@@ -1024,13 +1032,45 @@ final class AppModel: ObservableObject {
         pendingStoragePlan = plan
     }
 
+    /// 旧产物逐项检查：用户主动选中单个旧目录后，生成独立的清理计划并复用确认面板。
+    ///
+    /// 旧产物没有新版归属证据，因此：不登记 owned / 不写标记 / 不进入普通全选或批量计划；
+    /// 这里只做「扫描快照 → 计划」的再次校验，执行时还会再核对一次。
+    func requestLegacyCleanup(_ itemID: String) {
+        guard let item = storageItems.first(where: { $0.id == itemID }),
+              item.canReviewLegacy else {
+            storageResultMessage = "该目录已不可逐项检查（状态可能已变化），请重新扫描"
+            refreshStorage()
+            return
+        }
+        let plan = StorageScanner.makeLegacyPlan(item: item,
+                                                 roots: storageRoots(),
+                                                 ownership: storageOwnershipSnapshot)
+        cleanupAudit.record(.request,
+                            planID: plan.id,
+                            items: auditItems(plan.items),
+                            roots: storageRootMap(),
+                            note: "mode=\(plan.mode.rawValue)" + (plan.rejections.isEmpty ? "" : " rejected=\(plan.rejections.count)"))
+        guard !plan.items.isEmpty else {
+            pendingStoragePlan = nil
+            let reasons = plan.rejections.prefix(3)
+                .map { "\($0.path)：\($0.reason)" }
+                .joined(separator: "\n")
+            storageResultMessage = "未生成清理计划。\n" + reasons
+            refreshStorage()
+            return
+        }
+        pendingStoragePlan = plan
+    }
+
     /// 用户在确认面板取消（含直接关闭面板）。
     func cancelStorageTrash() {
         if let plan = pendingStoragePlan {
             cleanupAudit.record(.cancelled,
                                 planID: plan.id,
                                 items: auditItems(plan.items),
-                                roots: storageRootMap())
+                                roots: storageRootMap(),
+                                note: "mode=\(plan.mode.rawValue)")
             storageResultMessage = "已取消，未移动任何文件"
         }
         pendingStoragePlan = nil
@@ -1051,11 +1091,13 @@ final class AppModel: ObservableObject {
         cleanupAudit.record(.confirmed,
                             planID: plan.id,
                             items: auditItems(plan.items),
-                            roots: storageRootMap())
+                            roots: storageRootMap(),
+                            note: "mode=\(plan.mode.rawValue)")
 
         let outcome = StorageScanner.execute(plan: plan,
                                               audit: cleanupAudit,
-                                              currentRoots: storageRoots())
+                                              currentRoots: storageRoots(),
+                                              ownership: storageOwnershipSnapshot)
 
         let trashedPaths = Set(outcome.trashed.map {
             $0.identity?.canonicalPath ?? StorageScanner.canonicalPath($0.url)
@@ -1071,6 +1113,7 @@ final class AppModel: ObservableObject {
         refreshStorage()
 
         var lines: [String] = ["已移入废纸篓 \(outcome.trashed.count) 项"]
+        if plan.mode == .legacyReview { lines[0] = "已把旧产物移入废纸篓 \(outcome.trashed.count) 项" }
         if !outcome.skipped.isEmpty {
             lines.append("跳过 \(outcome.skipped.count) 项（确认前后状态变化或已不存在）")
         }

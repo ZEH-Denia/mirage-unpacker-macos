@@ -8,7 +8,7 @@ import Foundation
 public enum OutputOwnershipLevel: String, Codable, Sendable, CaseIterable {
     /// 本应用创建的目录，且有应用私有记录（路径 + 设备 + inode + 内容指纹）。
     case owned
-    /// 旧记录/历史候选：**只读展示**，不参与整目录清理。
+    /// 旧记录/历史候选：不参与普通整目录清理/全选；安全根下命中成功历史时可经独立逐项入口显式清理。
     case legacy
     /// 系统临时目录下、带应用固定前缀的残留解包目录（内容指纹完整才可清理）。
     case temporary
@@ -24,8 +24,8 @@ public enum OutputOwnershipLevel: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// 只有「应用新建/可信续写」的产物与固定前缀临时目录允许整目录清理；
-    /// legacy 仅用于展示，标签不同不再等于删除权限不同。
+    /// 只有「应用新建/可信续写」的产物与固定前缀临时目录允许普通整目录清理；
+    /// legacy 不参与普通/批量清理，只在独立逐项入口中显式确认后清理。
     public var isTrashable: Bool { self == .owned || self == .temporary }
 }
 

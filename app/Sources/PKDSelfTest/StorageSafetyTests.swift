@@ -159,6 +159,15 @@ enum StorageSafetyTests {
         let sentinelDir = extracted.appendingPathComponent("sentinel_preexisting_2020", isDirectory: true)
         let historyOnlyDir = extracted.appendingPathComponent("history_only_2021", isDirectory: true)
         let legacyDisplayDir = extracted.appendingPathComponent("legacy_display_2022", isDirectory: true)
+        let reviewMoveDir = extracted.appendingPathComponent("legacy_review_move_2040", isDirectory: true)
+        let reviewCancelDir = extracted.appendingPathComponent("legacy_review_cancel_2041", isDirectory: true)
+        let reviewRootChangeDir = extracted.appendingPathComponent("legacy_review_root_2042", isDirectory: true)
+        let reviewChangeDir = extracted.appendingPathComponent("legacy_review_change_2043", isDirectory: true)
+        let reviewReplaceDir = extracted.appendingPathComponent("legacy_review_replace_2044", isDirectory: true)
+        let reviewLinkDir = extracted.appendingPathComponent("legacy_review_link_2045", isDirectory: true)
+        let reviewTamperDir = extracted.appendingPathComponent("legacy_review_tamper_2046", isDirectory: true)
+        let reviewStrangerDir = extracted.appendingPathComponent("legacy_review_stranger_2047", isDirectory: true)
+        let legacyUnsafeDir = home.appendingPathComponent("LegacyUnsafe_2048", isDirectory: true)
         let unknownDir = extracted.appendingPathComponent("unknown_2030", isDirectory: true)
         let namedOnly = extracted.appendingPathComponent("看起来像产物_2031", isDirectory: true)
         let linkedDir = extracted.appendingPathComponent("linked_2032", isDirectory: true)
@@ -177,6 +186,13 @@ enum StorageSafetyTests {
                 .write(to: sentinelDir.appendingPathComponent("user-sentinel.bin"))
             try makeFolder(historyOnlyDir, files: 1)
             try makeFolder(legacyDisplayDir, files: 1)
+            for dir in [reviewMoveDir, reviewCancelDir, reviewRootChangeDir,
+                        reviewChangeDir, reviewReplaceDir, reviewStrangerDir] {
+                try makeFolder(dir, files: 1)
+            }
+            try makeFolder(reviewTamperDir, files: 1)
+            try makeFolder(legacyUnsafeDir, files: 1)
+            try fm.createSymbolicLink(at: reviewLinkDir, withDestinationURL: outside)
             try makeFolder(unknownDir)
             try makeFolder(namedOnly)
             try makeFolder(tempItem, files: 1)
@@ -209,8 +225,16 @@ enum StorageSafetyTests {
             _ = recordNew(dir, id: id, roots: [extractCanonical])
         }
         _ = recordNew(ownedImage, id: "3001", roots: [imageCanonical])
+        // 一个「曾经 owned、后来标记被篡改」的目录：即使历史记录命中，也不得进入逐项检查。
+        _ = recordNew(reviewTamperDir, id: "2046", roots: [extractCanonical])
+        try? OutputOwnershipStore.writeMarkerFile(
+            in: reviewTamperDir,
+            marker: OutputMarker(token: "tampered-token", itemID: "2046", recordedAt: Date()))
 
-        let historyPaths = [sentinelDir.path, historyOnlyDir.path, legacyDisplayDir.path]
+        let historyPaths = [sentinelDir.path, historyOnlyDir.path, legacyDisplayDir.path,
+                            reviewMoveDir.path, reviewCancelDir.path, reviewRootChangeDir.path,
+                            reviewChangeDir.path, reviewReplaceDir.path, reviewLinkDir.path,
+                            reviewTamperDir.path, legacyUnsafeDir.path]
 
         func scan(_ store: OutputOwnershipStore,
                   history: [String] = historyPaths,
@@ -258,9 +282,11 @@ enum StorageSafetyTests {
         if case .rejected = sentinelRecord { check(true, "预存目录导出后拒绝登记") } else { check(false, "预存目录不得登记") }
         let sentinelScan = scan(store)
         checkEqual(item("sentinel_preexisting_2020", in: sentinelScan)?.ownership,
-                   OutputOwnershipLevel.unknown, "预存目录保持 unknown（含用户文件）")
+                   OutputOwnershipLevel.legacy, "预存目录在历史命中后仅作为旧产物展示")
         checkEqual(item("sentinel_preexisting_2020", in: sentinelScan)?.isTrashable, false,
-                   "预存目录不可清理")
+                   "预存目录不进入普通清理")
+        checkEqual(item("sentinel_preexisting_2020", in: sentinelScan)?.canReviewLegacy, true,
+                   "预存目录（历史命中）可逐项检查")
         if let sentinelItem = item("sentinel_preexisting_2020", in: sentinelScan) {
             let sentinelPlan = StorageScanner.makePlan(items: [sentinelItem], roots: [extractCanonical], fs: fs)
             checkEqual(sentinelPlan.items.count, 0, "预存目录不得进入清理计划")
@@ -300,9 +326,13 @@ enum StorageSafetyTests {
         if case .rejected = replacedRecord { check(true, "被替换目录重新导出拒绝登记") } else { check(false, "被替换目录不得接管") }
         checkEqual(item("owned_replaced_2014", in: scan(store))?.isTrashable, false, "被替换目录不可清理")
 
-        // 6) 只有历史路径、仅名字相似、符号链接 → 只读
+        // 6) 只有历史路径 → 旧产物（可逐项检查）；仅名字相似/符号链接 → 只读
         checkEqual(item("history_only_2021", in: sentinelScan)?.ownership,
-                   OutputOwnershipLevel.unknown, "仅历史路径 → 只读")
+                   OutputOwnershipLevel.legacy, "仅历史路径 → 旧产物展示")
+        checkEqual(item("history_only_2021", in: sentinelScan)?.isTrashable, false,
+                   "仅历史路径不进入普通清理")
+        checkEqual(item("history_only_2021", in: sentinelScan)?.canReviewLegacy, true,
+                   "仅历史路径可逐项检查")
         checkEqual(item("看起来像产物_2031", in: sentinelScan)?.isTrashable, false, "仅名字相似 → 只读")
         checkEqual(item("linked_2032", in: sentinelScan)?.isTrashable, false, "符号链接 → 只读")
         check(sentinelScan.items.contains { $0.displayName == "nested_9999" } == false,
@@ -341,6 +371,163 @@ enum StorageSafetyTests {
                    OutputOwnershipLevel.legacy, "legacy 绑定可展示")
         checkEqual(item("legacy_display_2022", in: legacyScan)?.isTrashable, false,
                    "legacy 仅展示、不可清理")
+        checkEqual(item("legacy_display_2022", in: legacyScan)?.canReviewLegacy, true,
+                   "legacy 绑定 + 历史命中可逐项检查")
+
+        // MARK: 旧产物逐项检查（legacy review）
+
+        section("旧产物逐项检查：单次显式、不批量、不自动")
+        let reviewScan = scan(store)
+        guard let moveItem = item("legacy_review_move_2040", in: reviewScan),
+              let cancelLegacy = item("legacy_review_cancel_2041", in: reviewScan),
+              let rootChangeLegacy = item("legacy_review_root_2042", in: reviewScan),
+              let changeLegacy = item("legacy_review_change_2043", in: reviewScan),
+              let replaceLegacy = item("legacy_review_replace_2044", in: reviewScan) else {
+            FileHandle.standardError.write(Data("FAIL 旧产物检查用例缺少条目\n".utf8))
+            return false
+        }
+        checkEqual(moveItem.ownership, OutputOwnershipLevel.legacy, "旧产物等级为 legacy")
+        checkEqual(moveItem.isTrashable, false, "旧产物不进入普通选择")
+        checkEqual(moveItem.canReviewLegacy, true, "旧产物可逐项检查")
+
+        // 普通计划/全选一律排除旧产物
+        let legacyStandardPlan = StorageScanner.makePlan(items: [moveItem], roots: [extractCanonical], fs: fs)
+        checkEqual(legacyStandardPlan.items.count, 0, "旧产物不得进入普通批量计划")
+        let legacyAllSelection = StorageCleanupSummary.trashableSelection(
+            Set(reviewScan.items.map(\.id)), items: reviewScan.items)
+        check(!legacyAllSelection.contains(moveItem.id), "全选不得包含旧产物")
+
+        // 陌生目录（无历史）不得逐项检查
+        if let stranger = item("legacy_review_stranger_2047", in: reviewScan) {
+            checkEqual(stranger.canReviewLegacy, false, "无历史陌生目录不可逐项检查")
+            let strangerPlan = StorageScanner.makeLegacyPlan(item: stranger,
+                                                             roots: [extractCanonical],
+                                                             ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                             fs: fs)
+            checkEqual(strangerPlan.items.count, 0, "陌生目录旧产物计划为空")
+        } else {
+            check(false, "缺少陌生目录 fixture")
+        }
+
+        // 被篡改的 owned 记录：即使历史命中也不得逐项检查
+        if let tampered = item("legacy_review_tamper_2046", in: reviewScan) {
+            checkEqual(tampered.canReviewLegacy, false, "被篡改的 owned 记录不得降级为旧产物检查")
+            let tamperedPlan = StorageScanner.makeLegacyPlan(item: tampered,
+                                                             roots: [extractCanonical],
+                                                             ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                             fs: fs)
+            checkEqual(tamperedPlan.items.count, 0, "被篡改目录旧产物计划为空")
+        } else {
+            check(false, "缺少被篡改 fixture")
+        }
+
+        // 符号链接不得逐项检查
+        if let link = item("legacy_review_link_2045", in: reviewScan) {
+            checkEqual(link.canReviewLegacy, false, "符号链接不得逐项检查")
+        } else {
+            check(false, "缺少符号链接 fixture")
+        }
+
+        // 不安全根下不得逐项检查（历史命中也不行）
+        let unsafeScan = scan(store, history: historyPaths, includeTemporary: false, extractRoot: home)
+        if let unsafeItem = item("LegacyUnsafe_2048", in: unsafeScan) {
+            checkEqual(unsafeItem.canReviewLegacy, false, "不安全输出根下旧产物不可逐项检查")
+        } else {
+            check(false, "缺少不安全根 fixture")
+        }
+
+        // 成功路径：单次计划 → 注入 sink 移动
+        let movePlan = StorageScanner.makeLegacyPlan(item: moveItem,
+                                                     roots: [extractCanonical, imageCanonical, fs.canonicalPath(temporary)],
+                                                     ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                     fs: fs)
+        checkEqual(movePlan.mode, .legacyReview, "旧产物计划模式")
+        checkEqual(movePlan.items.count, 1, "旧产物单次计划只有一项")
+        let moveSummary = StorageCleanupSummary.make(plan: movePlan)
+        checkEqual(moveSummary.isLegacyReview, true, "确认面板为旧产物模式")
+        check(moveSummary.headline.contains("旧产物"), "确认面板标题说明旧产物")
+        check(moveSummary.safetyNote.contains("可能包含"), "确认面板提示可能含用户文件")
+        audit.record(.request, planID: movePlan.id,
+                     items: movePlan.items.map { StorageScanner.auditItem($0) },
+                     note: "mode=legacy-review")
+        audit.record(.confirmed, planID: movePlan.id,
+                     items: movePlan.items.map { StorageScanner.auditItem($0) })
+        let moveOutcome = StorageScanner.execute(plan: movePlan, fs: fs, audit: audit,
+                                                 currentRoots: [extractCanonical, imageCanonical],
+                                                 ownership: store.snapshot(legacyPaths: historyPaths, fs: fs))
+        checkEqual(moveOutcome.trashed.count, 1, "旧产物移入 sink")
+        check(fm.fileExists(atPath: sink.appendingPathComponent("legacy_review_move_2040").path),
+              "旧产物确实进入隔离 sink")
+        check(!fm.fileExists(atPath: moveItem.url.path), "旧产物源目录已移走")
+
+        // 取消：不移动、留目录、审计记录取消
+        let cancelLegacyPlan = StorageScanner.makeLegacyPlan(item: cancelLegacy,
+                                                             roots: [extractCanonical, imageCanonical],
+                                                             ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                             fs: fs)
+        checkEqual(cancelLegacyPlan.items.count, 1, "取消用例旧产物计划就绪")
+        audit.record(.request, planID: cancelLegacyPlan.id,
+                     items: cancelLegacyPlan.items.map { StorageScanner.auditItem($0) },
+                     note: "mode=legacy-review")
+        audit.record(.cancelled, planID: cancelLegacyPlan.id,
+                     items: cancelLegacyPlan.items.map { StorageScanner.auditItem($0) })
+        check(fm.fileExists(atPath: cancelLegacy.url.path), "取消后旧产物目录保留")
+        check(!audit.readAllEntries().contains { $0.event == "completed" && $0.planID == cancelLegacyPlan.id.uuidString },
+              "取消不产生该计划的完成记录")
+
+        // 确认前内容变化：拒绝
+        let changeLegacyPlan = StorageScanner.makeLegacyPlan(item: changeLegacy,
+                                                             roots: [extractCanonical, imageCanonical],
+                                                             ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                             fs: fs)
+        checkEqual(changeLegacyPlan.items.count, 1, "内容变化用例计划就绪")
+        try? Data(repeating: 0x44, count: 32)
+            .write(to: reviewChangeDir.appendingPathComponent("late.bin"))
+        let changeLegacyOutcome = StorageScanner.execute(plan: changeLegacyPlan, fs: fs, audit: audit,
+                                                         currentRoots: [extractCanonical, imageCanonical],
+                                                         ownership: store.snapshot(legacyPaths: historyPaths, fs: fs))
+        checkEqual(changeLegacyOutcome.trashed.count, 0, "确认前内容变化不得清理旧产物")
+        checkEqual(changeLegacyOutcome.skipped.count, 1, "旧产物变化记为跳过")
+        check(fm.fileExists(atPath: changeLegacy.url.path), "变化后旧产物保留")
+
+        // 根配置变化：拒绝
+        let rootLegacyPlan = StorageScanner.makeLegacyPlan(item: rootChangeLegacy,
+                                                           roots: [extractCanonical, imageCanonical],
+                                                           ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                           fs: fs)
+        checkEqual(rootLegacyPlan.items.count, 1, "根变化用例计划就绪")
+        let rootLegacyOutcome = StorageScanner.execute(plan: rootLegacyPlan, fs: fs, audit: audit,
+                                                       currentRoots: [imageCanonical],
+                                                       ownership: store.snapshot(legacyPaths: historyPaths, fs: fs))
+        checkEqual(rootLegacyOutcome.trashed.count, 0, "输出根变化后不得清理旧产物")
+        check(fm.fileExists(atPath: rootChangeLegacy.url.path), "根变化后旧产物保留")
+
+        // 确认前被替换为符号链接：拒绝
+        let replaceLegacyPlan = StorageScanner.makeLegacyPlan(item: replaceLegacy,
+                                                              roots: [extractCanonical, imageCanonical],
+                                                              ownership: store.snapshot(legacyPaths: historyPaths, fs: fs),
+                                                              fs: fs)
+        checkEqual(replaceLegacyPlan.items.count, 1, "替换用例计划就绪")
+        try? fm.removeItem(at: reviewReplaceDir)
+        try? fm.createSymbolicLink(at: reviewReplaceDir, withDestinationURL: outside)
+        let replaceLegacyOutcome = StorageScanner.execute(plan: replaceLegacyPlan, fs: fs, audit: audit,
+                                                          currentRoots: [extractCanonical, imageCanonical],
+                                                          ownership: store.snapshot(legacyPaths: historyPaths, fs: fs))
+        checkEqual(replaceLegacyOutcome.trashed.count, 0, "旧产物被替换为链接不得清理")
+        check(fm.fileExists(atPath: outside.path), "旧产物替换目标未被移动")
+        try? fm.removeItem(at: reviewReplaceDir)
+
+        // 新产物（owned）仍可按普通流程清理（不误禁）
+        let newOwnedScan = scan(store)
+        if let ownedItem = item("owned_2001", in: newOwnedScan) {
+            checkEqual(ownedItem.isTrashable, true, "新版 owned 产物仍可普通清理")
+            let ownedPlan = StorageScanner.makePlan(items: [ownedItem],
+                                                    roots: [extractCanonical, imageCanonical],
+                                                    fs: fs)
+            checkEqual(ownedPlan.items.count, 1, "owned 产物可进入普通计划")
+        } else {
+            check(false, "缺少 owned fixture")
+        }
 
         // MARK: 根边界
 
@@ -571,11 +758,12 @@ enum StorageSafetyTests {
         }
         let cancelPlan = StorageScanner.makePlan(items: [cancelA, cancelB], roots: roots, fs: fs)
         checkEqual(cancelPlan.items.count, 2, "取消用例计划就绪")
+        let attemptsBeforeCancel = recorder.attempts.count
         audit.record(.request, planID: cancelPlan.id,
                      items: cancelPlan.items.map { StorageScanner.auditItem($0) })
         audit.record(.cancelled, planID: cancelPlan.id,
                      items: cancelPlan.items.map { StorageScanner.auditItem($0) })
-        checkEqual(recorder.attempts.count, 0, "取消后不得调用 trash")
+        checkEqual(recorder.attempts.count, attemptsBeforeCancel, "取消后不得新增 trash 调用")
         check(fm.fileExists(atPath: ownedCancelA.path), "取消后目录保留")
         check(!audit.readAllEntries().contains { $0.event == "completed" && $0.planID == cancelPlan.id.uuidString },
               "取消不产生该计划的完成记录")
@@ -747,6 +935,9 @@ enum StorageSafetyTests {
                 check(view.contains("role: .destructive"), "仅破坏性按钮执行清理")
                 check(view.contains("disabled(plan.items.isEmpty)"), "空计划禁用破坏性按钮")
                 check(!view.contains("storageConfirmCount"), "旧确认逻辑已移除")
+                check(view.contains("查看并清理旧产物"), "旧产物行内入口文案存在")
+                check(view.contains("requestLegacyCleanup"), "旧产物行内入口已接线")
+                check(view.contains("旧产物可逐项检查"), "摘要提示旧产物可逐项检查")
             }
             if let model = readSource(repoRoot.appendingPathComponent("app/Sources/PKDApp/AppModel.swift")) {
                 check(model.contains("exportEligibility("), "入队时计算可信快照")
@@ -759,6 +950,9 @@ enum StorageSafetyTests {
                 check(model.contains("StorageScanner.execute(plan:"), "执行走计划")
                 check(model.contains("currentRoots: storageRoots()"), "执行按当前根再校验")
                 check(model.contains("TestEnvironmentIsolation.decision("), "冒烟隔离决策")
+                check(model.contains("func requestLegacyCleanup"), "旧产物逐项入口实现")
+                check(model.contains("StorageScanner.makeLegacyPlan"), "旧产物计划构建接线")
+                check(model.contains("mode=\\(plan.mode.rawValue)"), "审计记录包含计划模式")
             }
             if let scanner = readSource(repoRoot.appendingPathComponent("app/Sources/PKDKit/Storage/StorageScanner.swift")) {
                 check(scanner.contains("fingerprintComplete") || scanner.contains("identityFull"), "扫描使用完整内容指纹")
@@ -766,6 +960,8 @@ enum StorageSafetyTests {
                 check(scanner.contains("matchesExactly"), "确认前后快照比对")
                 check(scanner.contains("isDirectChild"), "直接子项边界校验")
                 check(scanner.contains("case .legacy"), "legacy 仅展示分支存在")
+                check(scanner.contains("makeLegacyPlan"), "旧产物计划 API 存在")
+                check(scanner.contains("canReviewLegacy"), "逐项检查资格字段存在")
             }
         } else {
             print("· 静态契约：源码不可达（独立运行环境），已跳过")

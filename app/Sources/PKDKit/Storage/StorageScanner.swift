@@ -38,6 +38,9 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
     public let ownership: OutputOwnershipLevel
     /// 是否允许被选中清理（根边界、归属、符号链接、重复项都通过才为 true）。
     public let isTrashable: Bool
+    /// 旧产物逐项检查入口：有 PKD 成功历史、但缺少新版归属证据的安全旧目录。
+    /// 它不参与「全选」/批量计划，只能由用户逐项显式发起。
+    public let canReviewLegacy: Bool
     /// 只读原因 / 识别依据，用于界面提示。
     public let note: String?
     /// 该条目所属输出根（规范化路径）；`orphan` 为其父目录。
@@ -53,6 +56,7 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
                 modified: Date?,
                 ownership: OutputOwnershipLevel = .unknown,
                 isTrashable: Bool = true,
+                canReviewLegacy: Bool = false,
                 note: String? = nil,
                 rootCanonicalPath: String = "",
                 identity: StorageItemIdentity? = nil) {
@@ -65,6 +69,7 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
         self.modified = modified
         self.ownership = ownership
         self.isTrashable = isTrashable
+        self.canReviewLegacy = canReviewLegacy
         self.note = note
         self.rootCanonicalPath = rootCanonicalPath
         self.identity = identity
@@ -79,6 +84,12 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
 
 /// 确认界面上展示的清理计划：确认前后都用它做状态比对。
 public struct CleanupPlan: Identifiable, Sendable {
+    /// 清理计划的来源：普通可清理项，或用户逐项发起的「旧产物检查」。
+    public enum Mode: String, Sendable {
+        case standard
+        case legacyReview
+    }
+
     public struct Rejection: Sendable, Equatable {
         public let path: String
         public let reason: String
@@ -95,6 +106,8 @@ public struct CleanupPlan: Identifiable, Sendable {
     public let rejections: [Rejection]
     /// 计划涉及的输出根（规范化路径），执行时再次用于边界校验。
     public let roots: [String]
+    /// 计划来源；`legacyReview` 表示用户逐项确认的旧产物目录。
+    public let mode: Mode
 
     public var totalBytes: Int64 { items.reduce(Int64(0)) { $0 + $1.sizeBytes } }
     public var totalFiles: Int { items.reduce(0) { $0 + $1.fileCount } }
@@ -223,6 +236,13 @@ public enum StorageScanner {
             if let reason = temporaryVerdict.reason { warnings.append("临时目录：\(reason)") }
         }
 
+        // PKD 成功历史里明确记录过的路径（规范化）。仅作为「旧产物逐项检查」的候选证据，
+        // 绝不自动授权普通清理。
+        var historyCanonicalPaths: Set<String> = []
+        for path in historyPaths where !path.isEmpty {
+            historyCanonicalPaths.insert(fs.canonicalPath(URL(fileURLWithPath: path)))
+        }
+
         var items: [StorageItem] = []
         var seenCanonical: Set<String> = []
         var seenPartitions: Set<String> = []
@@ -264,6 +284,7 @@ public enum StorageScanner {
                       allowOrphanRange: Bool,
                       ownershipHint: OutputOwnershipLevel? = nil,
                       ownershipNote: String? = nil,
+                      historyRecorded: Bool = false,
                       measure: Bool) -> StorageItem? {
             let canonical = fs.canonicalPath(url)
             guard !canonical.isEmpty else { return nil }
@@ -315,6 +336,16 @@ public enum StorageScanner {
                 if !boundaryOK { note = "已不在输出目录的直接子项位置（可能被移动或替换）" }
             }
 
+            let hasOwnershipRecord = ownership.recordsByCanonicalPath[canonical] != nil
+            // 旧产物逐项检查候选：仅限当前安全输出根下的普通直接子目录、PKD 成功历史记录过、
+            // 且没有新版归属记录（避免绕过被篡改/内容不符的 owned 校验）。仍需完整内容指纹才可用。
+            let legacyReviewEligible = historyRecorded
+                && !hasOwnershipRecord
+                && (kind == .extracted || kind == .images)
+                && boundaryOK
+                && rootVerdict.isSafe
+                && !isSymlink
+
             // 第一步：只看「归属候选」（路径 + inode + 标记），不算内容指纹（大目录也便宜）。
             var candidate: OwnershipCandidate = .none(reason: "无法证明是本应用产物")
             if boundaryOK, rootVerdict.isSafe || kind == .orphan {
@@ -342,25 +373,34 @@ public enum StorageScanner {
                 note = rootVerdict.reason ?? "输出根范围过大，条目已设为只读"
             }
 
-            // 第二步：只有候选（或命名约定识别的临时目录）才计算完整内容指纹。
+            // 第二步：只有候选（owned / 命名约定的临时目录 / 旧产物逐项检查）才计算完整内容指纹。
             var fullIdentity: StorageItemIdentity?
             var fingerprintReady = false
+            var canReviewLegacy = false
             let wantsFingerprint = boundaryOK
                 && (rootVerdict.isSafe || kind == .orphan)
-                && (ownershipHint == .temporary || isOwnedCandidate(candidate))
+                && (ownershipHint == .temporary || isOwnedCandidate(candidate) || legacyReviewEligible)
             if wantsFingerprint {
                 if let full = fs.identityFull(url),
                    full.isDirectory, full.fingerprintComplete, full.contentFingerprint != nil {
                     fullIdentity = full
                     fingerprintReady = true
                     if ownershipHint == nil {
-                        let confirmed = confirm(candidate: candidate, full: full)
-                        ownershipLevel = confirmed.level
-                        if let confirmedNote = confirmed.note { note = confirmedNote }
+                        if legacyReviewEligible {
+                            ownershipLevel = .legacy
+                            canReviewLegacy = true
+                            note = "旧产物（无新版归属证据）：可逐项检查并清理；可能含你自己加入的文件"
+                        } else {
+                            let confirmed = confirm(candidate: candidate, full: full)
+                            ownershipLevel = confirmed.level
+                            if let confirmedNote = confirmed.note { note = confirmedNote }
+                        }
                     }
                 } else {
                     ownershipLevel = .unknown
-                    note = "无法建立完整内容指纹（目录过大或读取失败），已设为只读"
+                    note = legacyReviewEligible
+                        ? "旧产物缺少完整内容指纹（目录过大或读取失败），保持只读"
+                        : "无法建立完整内容指纹（目录过大或读取失败），已设为只读"
                 }
             }
 
@@ -379,6 +419,7 @@ public enum StorageScanner {
                                modified: identityDate(url),
                                ownership: ownershipLevel,
                                isTrashable: trashable,
+                               canReviewLegacy: canReviewLegacy,
                                note: note,
                                rootCanonicalPath: rootCanonical,
                                identity: fullIdentity ?? cheapIdentity)
@@ -392,6 +433,7 @@ public enum StorageScanner {
                                    rootCanonical: extractCanonical,
                                    rootVerdict: extractVerdict,
                                    allowOrphanRange: false,
+                                   historyRecorded: historyCanonicalPaths.contains(fs.canonicalPath(url)),
                                    measure: shouldMeasure) {
                 items.append(item)
             }
@@ -405,6 +447,7 @@ public enum StorageScanner {
                                    rootCanonical: imageCanonical,
                                    rootVerdict: imageVerdict,
                                    allowOrphanRange: false,
+                                   historyRecorded: historyCanonicalPaths.contains(fs.canonicalPath(url)),
                                    measure: shouldMeasureImages) {
                 items.append(item)
             }
@@ -513,7 +556,7 @@ public enum StorageScanner {
             return .legacy(binding)
         }
         if snapshot.legacyCanonicalPaths.contains(canonical) {
-            return .none(reason: "历史记录缺少身份绑定（旧产物请重新导出一次以恢复清理能力）")
+            return .none(reason: "旧产物（无新版归属证据）")
         }
         return .none(reason: nil)
     }
@@ -696,14 +739,72 @@ public enum StorageScanner {
                            createdAt: Date(),
                            items: accepted,
                            rejections: rejections,
-                           roots: roots)
+                           roots: roots,
+                           mode: .standard)
+    }
+
+    /// 生成「旧产物逐项检查」计划：只允许用户主动选中的单个旧目录。
+    ///
+    /// 旧产物没有任何新版文件归属证据；这里只做**执行前的再次校验**，不登记 owned、不写标记、
+    /// 不改变归属，也不允许批量/自动执行。任何与扫描快照不一致（内容、inode、符号链接、根变化）
+    /// 都会被拒绝。
+    public static func makeLegacyPlan(item: StorageItem,
+                                      roots: [String],
+                                      ownership: OutputOwnershipSnapshot,
+                                      fs: StorageFileSystem = .live) -> CleanupPlan {
+        func rejection(_ reason: String) -> CleanupPlan {
+            let path = item.identity?.canonicalPath ?? fs.canonicalPath(item.url)
+            return CleanupPlan(id: UUID(),
+                               createdAt: Date(),
+                               items: [],
+                               rejections: [.init(path: path, reason: reason)],
+                               roots: roots,
+                               mode: .legacyReview)
+        }
+
+        let canonical = fs.canonicalPath(item.url)
+        guard item.canReviewLegacy else { return rejection("该条目不是可逐项检查的旧产物") }
+        guard item.ownership == .legacy else { return rejection("该条目不是旧产物") }
+        guard item.kind == .extracted || item.kind == .images else {
+            return rejection("仅支持当前输出根下直接子目录形式的旧产物")
+        }
+        guard ownership.recordsByCanonicalPath[canonical] == nil else {
+            return rejection("该目录已有新的归属记录，请使用普通清理流程")
+        }
+        guard !fs.isSymbolicLink(item.url) else { return rejection("目标已变成符号链接") }
+        guard let snapshot = item.identity,
+              snapshot.fingerprintComplete,
+              snapshot.contentFingerprint != nil else {
+            return rejection("缺少完整内容指纹，无法安全确认")
+        }
+        guard roots.contains(where: {
+            StoragePathSafety.isDirectChild(canonicalChild: canonical, canonicalRoot: $0)
+        }) else {
+            return rejection("目录不在当前输出根的直接子项位置（根配置可能已变化）")
+        }
+        if let reason = StoragePathSafety.forbiddenTargetReason(canonical, roots: roots, fs: fs) {
+            return rejection(reason)
+        }
+        guard let current = fs.identityFull(item.url), current.isDirectory else {
+            return rejection("目录已不存在或无法读取")
+        }
+        guard current.matchesExactly(snapshot) else {
+            return rejection("扫描后目录状态已变化（内容指纹/inode/大小/修改时间不一致），请重新扫描")
+        }
+        return CleanupPlan(id: UUID(),
+                           createdAt: Date(),
+                           items: [item],
+                           rejections: [],
+                           roots: roots,
+                           mode: .legacyReview)
     }
 
     /// 执行清理计划：再次校验确认前快照，逐项移入废纸篓并记录审计日志。
     public static func execute(plan: CleanupPlan,
                                fs: StorageFileSystem = .live,
                                audit: CleanupAuditLog? = nil,
-                               currentRoots: [String]? = nil) -> CleanupOutcome {
+                               currentRoots: [String]? = nil,
+                               ownership: OutputOwnershipSnapshot? = nil) -> CleanupOutcome {
         var outcome = CleanupOutcome(trashed: [], failed: [], skipped: [])
 
         for item in plan.items {
@@ -742,6 +843,11 @@ public enum StorageScanner {
                     continue
                 }
             }
+            if plan.mode == .legacyReview, let ownership,
+               ownership.recordsByCanonicalPath[canonical] != nil {
+                skip("该目录已出现新的归属记录，请使用普通清理流程")
+                continue
+            }
             guard let current = fs.identityFull(item.url), current.isDirectory else {
                 skip("确认时目录已不存在或无法读取")
                 continue
@@ -768,7 +874,7 @@ public enum StorageScanner {
         audit?.record(.completed,
                       planID: plan.id,
                       items: plan.items.map { auditItem($0) },
-                      note: "trashed=\(outcome.trashed.count) failed=\(outcome.failed.count) skipped=\(outcome.skipped.count)")
+                      note: "mode=\(plan.mode.rawValue) trashed=\(outcome.trashed.count) failed=\(outcome.failed.count) skipped=\(outcome.skipped.count)")
         return outcome
     }
 
