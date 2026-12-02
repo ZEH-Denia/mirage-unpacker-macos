@@ -92,7 +92,8 @@ struct StorageView: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("列表仍会显示这些目录，但无法证明来源的条目一律只读，不会进入清理计划。")
+            Text("列表仍会显示这些目录，但无法证明来源的条目一律只读，不会进入普通清理计划；"
+                 + "有 PKD 成功历史记录的旧产物可在行内逐项检查。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -105,8 +106,13 @@ struct StorageView: View {
     }
 
     private var summaryLine: String {
-        StorageCleanupSummary.headerLine(items: model.storageItems,
-                                         selection: model.storageSelection)
+        var line = StorageCleanupSummary.headerLine(items: model.storageItems,
+                                                    selection: model.storageSelection)
+        let legacyCount = model.storageLegacyReviewItems.count
+        if legacyCount > 0 {
+            line += " · 旧产物可逐项检查 \(legacyCount) 项"
+        }
+        return line
     }
 
     // MARK: - 列表
@@ -162,6 +168,11 @@ struct StorageView: View {
                                 model.requestTrashSelection()
                             }
                         }
+                        if item.canReviewLegacy {
+                            Button("查看并清理旧产物…") {
+                                model.requestLegacyCleanup(item.id)
+                            }
+                        }
                     }
             }
         } header: {
@@ -198,6 +209,14 @@ struct StorageView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     ownershipBadge(item)
+                    if item.canReviewLegacy {
+                        Text("可逐项检查")
+                            .font(.caption2)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.blue.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.blue)
+                    }
                 }
 
                 Text("\(item.fileCount) 个文件"
@@ -211,6 +230,16 @@ struct StorageView: View {
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
+                }
+
+                // 行上可见入口：旧产物不靠右键也能被发现（不参与全选/批量）。
+                if item.canReviewLegacy {
+                    Button("查看并清理旧产物…") {
+                        model.requestLegacyCleanup(item.id)
+                    }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .help("逐项检查并清理该旧产物目录；它没有新版文件归属证据，可能包含你自己加入的文件。")
                 }
             }
 
@@ -278,14 +307,14 @@ private struct CleanupConfirmSheet: View {
             HStack(spacing: PKD.Space.xs) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
-                Text("确认清理")
+                Text(summary.isLegacyReview ? "确认清理旧产物" : "确认清理")
                     .font(.headline)
             }
 
             Text(summary.headline)
                 .font(.callout)
 
-            Text(summary.safetyNote + " 请确认以下路径确实是本应用的输出。")
+            Text(summary.safetyNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 

@@ -176,7 +176,7 @@ else
 fi
 
 echo "==> 7 存储安全（owned/temp 清理、unknown/legacy 只读、重导出不得接管）"
-run_stage "存储安全回归" 129 "$LOG_DIR/storage.log" "$SELFTEST" --storage-safety
+run_stage "存储安全回归" 175 "$LOG_DIR/storage.log" "$SELFTEST" --storage-safety
 
 echo "==> 8 生命周期与并发（必需，可后台运行）"
 if [ "$RETIRED_LIFECYCLE" -eq 1 ]; then

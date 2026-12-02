@@ -32,6 +32,8 @@ public struct StorageCleanupSummary: Sendable, Equatable {
     public var rows: [Row]
     public var rejectedCount: Int
     public var rejectedRows: [Row]
+    /// 是否为「旧产物逐项检查」计划（缺少新版归属证据）。
+    public var isLegacyReview: Bool
 
     public init(itemCount: Int,
                 totalBytes: Int64,
@@ -40,7 +42,8 @@ public struct StorageCleanupSummary: Sendable, Equatable {
                 safetyNote: String,
                 rows: [Row],
                 rejectedCount: Int,
-                rejectedRows: [Row]) {
+                rejectedRows: [Row],
+                isLegacyReview: Bool = false) {
         self.itemCount = itemCount
         self.totalBytes = totalBytes
         self.totalFiles = totalFiles
@@ -49,6 +52,7 @@ public struct StorageCleanupSummary: Sendable, Equatable {
         self.rows = rows
         self.rejectedCount = rejectedCount
         self.rejectedRows = rejectedRows
+        self.isLegacyReview = isLegacyReview
     }
 
     public static let note = "文件会进入访达「废纸篓」，可手动恢复；本操作不会直接抹除数据。"
@@ -65,15 +69,29 @@ public struct StorageCleanupSummary: Sendable, Equatable {
             Row(id: rejection.path, path: rejection.path, meta: rejection.reason, sizeBytes: 0)
         }
         let sizeText = ByteCountFormatter.string(fromByteCount: plan.totalBytes, countStyle: .file)
-        let headline = "将把 \(plan.items.count) 个目录移到废纸篓，共 \(sizeText)（\(plan.totalFiles) 个文件）。"
+        let isLegacy = plan.mode == .legacyReview
+        let headline = isLegacy
+            ? "将把 \(plan.items.count) 个旧产物目录移到废纸篓，共 \(sizeText)（\(plan.totalFiles) 个文件）。"
+            : "将把 \(plan.items.count) 个目录移到废纸篓，共 \(sizeText)（\(plan.totalFiles) 个文件）。"
+        let legacyNote = "该目录没有新版文件归属证据，可能包含你自己加入的文件；请核对路径后再确认。"
+        let generic = "文件会进入访达「废纸篓」，可手动恢复；本操作不会直接抹除数据。"
+        let safetyNote: String
+        if isLegacy {
+            safetyNote = legacyNote + " " + generic
+        } else if note.contains("废纸篓") {
+            safetyNote = note
+        } else {
+            safetyNote = note + " " + generic
+        }
         return StorageCleanupSummary(itemCount: plan.items.count,
                                      totalBytes: plan.totalBytes,
                                      totalFiles: plan.totalFiles,
                                      headline: headline,
-                                     safetyNote: note,
+                                     safetyNote: safetyNote,
                                      rows: rows,
                                      rejectedCount: plan.rejections.count,
-                                     rejectedRows: rejectedRows)
+                                     rejectedRows: rejectedRows,
+                                     isLegacyReview: isLegacy)
     }
 
     /// 只保留「可清理」条目的选中集合。用于 List 选择绑定与「全选」。
