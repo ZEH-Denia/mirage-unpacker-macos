@@ -4,16 +4,16 @@ IMPORTANT: This file was signed by Sparkle. Any modifications to this file requi
     <channel>
         <title>PKD</title>
         <item>
-            <title>1.8.6</title>
-            <pubDate>Thu, 03 Dec 2026 20:22:36 +0800</pubDate>
-            <sparkle:version>1.8.6</sparkle:version>
-            <sparkle:shortVersionString>1.8.6</sparkle:shortVersionString>
+            <title>1.8.7</title>
+            <pubDate>Thu, 03 Dec 2026 23:51:04 +0800</pubDate>
+            <sparkle:version>1.8.7</sparkle:version>
+            <sparkle:shortVersionString>1.8.7</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/ZEH-Denia/mirage-unpacker-macos/releases/download/v1.8.6/Mirage-Unpacker-for-macOS-1.8.6.dmg" length="12035584" type="application/octet-stream" sparkle:edSignature="KhF+CU6Ay8XvPt5w0+pFxvrzuiz7AtEcNw2F3tpKP7fq/FJbNtpIBXEzF7uTeugK3GGWGMBS41ygS9GYbQ+PCg=="></enclosure>
+            <enclosure url="https://github.com/ZEH-Denia/mirage-unpacker-macos/releases/download/v1.8.7/Mirage-Unpacker-for-macOS-1.8.7.dmg" length="12066304" type="application/octet-stream" sparkle:edSignature="f671YApg/eHJBHLp+DLN0aeYvoZUcRELb0JTU3kj7T8hpdqJDQy5uocxgYndPlgP4aWkulzZIAwMEGPaRC7zCw=="></enclosure>
         </item>
     </channel>
 </rss><!-- sparkle-signatures:
-edSignature: mOQ70WZfk+fAFEOrRJslVK41JvWUBIikTOGLa00YgE1SbSXJv04px4rFzH6J72qXsxFJWEluoI4VIgHEV2gODA==
+edSignature: 7T2GMujk4KDRO/Dl1o490vhzLgy/VxLtw81koUCY6V40hCeyOiaGyzLTgieJR/g/kc+Ld6boyFPMnU8KYc9aAA==
 length: 1151
 -->
