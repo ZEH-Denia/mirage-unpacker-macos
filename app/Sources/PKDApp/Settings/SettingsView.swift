@@ -26,8 +26,8 @@ private struct SettingsForm: View {
         Form {
             appearanceSection
 
-            Section("路径") {
-                pathRow("素材库", path: settings.libraryRoot.path) {
+            Section("文件夹") {
+                folderRow("素材库", folder: settings.libraryRoot) {
                     Button("选择…") { chooseLibraryRoot() }
                     Button("恢复默认") {
                         settings.libraryRoot = LibraryScanner.defaultRoot
@@ -35,7 +35,7 @@ private struct SettingsForm: View {
                     }
                 }
 
-                pathRow("输出目录", path: settings.outputRoot.path) {
+                folderRow("输出目录", folder: settings.outputRoot) {
                     Button("选择…") { chooseOutputRoot() }
                     Button("打开") {
                         try? FileManager.default.createDirectory(at: settings.outputRoot, withIntermediateDirectories: true)
@@ -66,7 +66,7 @@ private struct SettingsForm: View {
                         Text(policy.title).tag(policy)
                     }
                 }
-                pathRow("图片目录", path: settings.imageExportRoot.path) {
+                folderRow("图片目录", folder: settings.imageExportRoot) {
                     Button("选择…") { chooseImageRoot() }
                     Button("打开") {
                         try? FileManager.default.createDirectory(
@@ -78,13 +78,13 @@ private struct SettingsForm: View {
                 }
             }
 
-            Section("解包选项") {
+            Section("高级解包选项") {
                 Toggle("覆盖已存在的文件", isOn: $settings.overwrite)
-                Toggle("把 TEX 转换为图片", isOn: $settings.convertTextures)
-                Toggle("复制 project.json 与预览图", isOn: $settings.copyProjectFiles)
+                Toggle("把贴图转换为常见图片格式", isOn: $settings.convertTextures)
+                Toggle("同时保存壁纸信息和预览图", isOn: $settings.copyProjectFiles)
                     .disabled(settings.flattenOutput)
-                Toggle("平铺输出（不保留目录结构）", isOn: $settings.flattenOutput)
-                Text("平铺后无法自动复制 project.json（repkg 的限制）")
+                Toggle("把所有文件放在同一个文件夹", isOn: $settings.flattenOutput)
+                Text("将文件放在同一个文件夹时，壁纸信息和预览图会省略。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -124,12 +124,12 @@ private struct SettingsForm: View {
             Section("引擎") {
                 LabeledContent("状态") {
                     switch model.engineStatus {
-                    case .ok(let text):
-                        Text(text).font(.caption).foregroundStyle(.green)
+                    case .ok:
+                        Text("可以导出").font(.caption).foregroundStyle(.green)
                     case .missing:
                         Text("未找到").font(.caption).foregroundStyle(.red)
-                    case .broken(let message):
-                        Text(message).font(.caption).foregroundStyle(.orange)
+                    case .broken:
+                        Text("暂时无法导出").font(.caption).foregroundStyle(.orange)
                     case .unknown:
                         Text("检测中…").font(.caption).foregroundStyle(.secondary)
                     }
@@ -144,22 +144,16 @@ private struct SettingsForm: View {
         }
     }
 
-    // MARK: - 路径行
-
-    /// 路径 + 尾部按钮的自定义行。
-    ///
-    /// 不能用 `LabeledContent`：路径一长，它会自动把值换到下一行，
-    /// 于是这一行比其它行高出一截，标签和值也不在同一条基线上。
-    /// 这里固定为单行——路径按中间截断，按钮始终贴右缘。
-    private func pathRow<Actions: View>(
+    // MARK: - 文件夹行
+    private func folderRow<Actions: View>(
         _ label: String,
-        path: String,
+        folder: URL,
         @ViewBuilder actions: () -> Actions
     ) -> some View {
         HStack(spacing: PKD.Space.xs) {
             Text(label)
 
-            Text(path)
+            Text(FileManager.default.displayName(atPath: folder.path))
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

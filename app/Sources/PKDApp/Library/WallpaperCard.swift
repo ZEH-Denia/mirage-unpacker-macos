@@ -1,7 +1,7 @@
 import SwiftUI
 import PKDKit
 
-/// 网格里的一张壁纸卡片：16:9、圆角、标题压在图上（参考 Apple Music 的类别卡片）。
+/// 壁纸卡片保留 16:9 缩略图，标题与状态放在图片外。
 ///
 /// 卡片只接收值参数，**不订阅 AppModel**：`AppModel` 会转发 `queue.objectWillChange`
 /// （解包时约 10Hz），若每张卡都观察它，26 张卡会跟着进度条一起重算。
@@ -19,68 +19,65 @@ struct WallpaperCard: View {
     @StateObject private var hover = HoverState()
 
     var body: some View {
-        // 用 Rectangle + aspectRatio 定死 16:9，再用 overlay 叠图与文字：
-        // 直接把 aspectRatio 加在含 scaledToFill 图片的 ZStack 上，
-        // 图片的理想尺寸会顶掉比例，卡片会变成竖图。
-        Rectangle()
-            .fill(PKD.Palette.card)
-            .aspectRatio(16.0 / 9.0, contentMode: .fit)
-            .overlay { thumbnailView }
-            .overlay {
-                // 压暗下半部分，保证白色标题在浅色壁纸上也读得清
-                LinearGradient(
-                    colors: [.black.opacity(0), .black.opacity(0.55), .black.opacity(0.78)],
-                    startPoint: .init(x: 0.5, y: 0.42),
-                    endPoint: .bottom
-                )
+        VStack(alignment: .leading, spacing: PKD.Space.xs) {
+            Rectangle()
+                .fill(PKD.Palette.card)
+                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                .overlay { thumbnailView }
+                .overlay(alignment: .topTrailing) { badges }
+                .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card - 4))
+
+            caption
+        }
+        .padding(6)
+        .padding(.bottom, 3)
+        .background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: PKD.Radius.card)
+                    .fill(Color.accentColor.opacity(0.14))
+            } else if hover.isHovering {
+                RoundedRectangle(cornerRadius: PKD.Radius.card)
+                    .fill(PKD.Palette.controlFill)
             }
-            .overlay(alignment: .bottomLeading) { caption }
-            .overlay(alignment: .topTrailing) { badges }
-            .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: PKD.Radius.card, style: .continuous)
-                    .strokeBorder(
-                        isSelected ? Color.accentColor : Color.clear,
-                        lineWidth: isSelected ? 2 : 0
-                    )
+        }
+        .overlay {
+            if isSelected {
+                RoundedRectangle(cornerRadius: PKD.Radius.card)
+                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
             }
-            .opacity(item.isExtractable ? 1 : 0.55)
-            .scaleEffect(hover.isHovering ? 1.015 : 1)
-            .shadow(color: .black.opacity(hover.isHovering ? 0.18 : 0),
-                    radius: hover.isHovering ? 10 : 0, y: hover.isHovering ? 4 : 0)
-            .zIndex(hover.isHovering ? 1 : 0)
-            .animation(animation, value: hover.isHovering)
-            .contentShape(RoundedRectangle(cornerRadius: PKD.Radius.card, style: .continuous))
-            .onTapGesture(perform: onTap)
-            .onHover { hover.isHovering = $0 }
-            .help(item.title)
-            // 键盘可达：Tab 聚焦后用空格或回车选中，与点击走同一条路径
-            .focusable()
-            .onKeyPress(.space) { onTap(); return .handled }
-            .onKeyPress(.return) { onTap(); return .handled }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(accessibilityDescription)
-            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction(.default) { onTap() }
-            .task(id: "\(item.id):\(appearance.showThumbnails)") { await loadThumbnail() }
+        }
+        .opacity(item.isExtractable ? 1 : 0.64)
+        .animation(animation, value: hover.isHovering)
+        .contentShape(RoundedRectangle(cornerRadius: PKD.Radius.card))
+        .onTapGesture(perform: onTap)
+        .onHover { hover.isHovering = $0 }
+        .help(item.title)
+        // 键盘可达：Tab 聚焦后用空格或回车选中，与点击走同一条路径
+        .focusable()
+        .onKeyPress(.space) { onTap(); return .handled }
+        .onKeyPress(.return) { onTap(); return .handled }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityDescription)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default) { onTap() }
+        .task(id: "\(item.id):\(appearance.showThumbnails)") { await loadThumbnail() }
     }
 
     private var caption: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.title)
                 .font(appearance.cardTitleFont.weight(.semibold))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .lineLimit(appearance.density == .standard ? 2 : 1)
+                .truncationMode(.tail)
 
             Text(metaLine)
                 .font(.caption)
                 .lineLimit(1)
-                .foregroundStyle(.white.opacity(0.78))
+                .foregroundStyle(.secondary)
         }
-        .foregroundStyle(.white)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.bottom, 8)
+        .frame(minHeight: appearance.density == .standard ? 50 : 32, alignment: .topLeading)
+        .padding(.horizontal, 3)
     }
 
     private var animation: Animation? {

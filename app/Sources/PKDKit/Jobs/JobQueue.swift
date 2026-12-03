@@ -43,7 +43,8 @@ public final class JobQueue: ObservableObject {
     @discardableResult
     public func enqueue(items: [WallpaperItem],
                         settings: SettingsStore,
-                        imageExportDestination: URL? = nil) -> [ExtractJob] {
+                        imageExportDestination: URL? = nil,
+                        sceneImageContent: SceneImageContent? = nil) -> [ExtractJob] {
         var created: [ExtractJob] = []
 
         for item in items where item.isExtractable {
@@ -53,7 +54,7 @@ public final class JobQueue: ObservableObject {
             if let destination = imageExportDestination {
                 job.imageExportDestination = destination
                 job.imageConflictPolicy = settings.imageConflictPolicy
-                job.sceneImageContent = settings.sceneImageContent
+                job.sceneImageContent = sceneImageContent ?? settings.sceneImageContent
                 prepareTemporaryOutput(for: job)
             }
             jobs.append(job)

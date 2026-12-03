@@ -1,42 +1,69 @@
 import SwiftUI
 import PKDKit
 
-/// 素材库工具栏：排序和网格密度。
-///
-/// 控件形状对齐 Mirage 参考界面：统一 26pt 高、6pt 圆角、扁平填充、无边框无下拉箭头。
-/// 单独一行而不是塞进页头，是因为页头右侧已经被搜索框占满。
 struct LibraryFilterBar: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
 
     var body: some View {
-        HStack(spacing: PKD.Space.xs) {
-            sortMenu
-                .disabled(model.filter == .recent)
-            Button { model.chooseLocalPackages() } label: {
-                Label("打开壁纸包…", systemImage: "folder.badge.plus")
+        VStack(alignment: .leading, spacing: PKD.Space.xs) {
+            HStack(spacing: PKD.Space.xs) {
+                sortMenu
+                    .disabled(model.filter == .recent)
+
+                Toggle(isOn: $model.onlyXRay) {
+                    Label("仅看 X-Ray", systemImage: "eye")
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, PKD.Control.hPadding)
+                        .frame(height: PKD.Control.height)
+                        .background {
+                            if model.onlyXRay { Capsule().fill(Color.accentColor.opacity(0.19)) }
+                        }
+                        .pkdGlass(in: Capsule(), interactive: true)
+                        .contentShape(Capsule())
+                }
+                .toggleStyle(.button)
+                .buttonStyle(.plain)
+                .fixedSize()
+
+                Spacer(minLength: 0)
+                densityButton
             }
-            .labelStyle(.iconOnly)
-            .help("打开壁纸包或文件夹（⌘O），也可拖入素材库")
-            .disabled(model.isImporting)
+            .pkdGlassGroup()
 
-            Spacer(minLength: PKD.Space.xs)
-
-            densityButton
+            if model.onlyXRay {
+                xrayScanNotice
+            }
         }
         .padding(.horizontal, PKD.Layout.pageInset)
-        .padding(.bottom, PKD.Space.xs)
+        .padding(.bottom, PKD.Space.m)
     }
 
-    // MARK: - 排序
+    @ViewBuilder
+    private var xrayScanNotice: some View {
+        switch model.engineStatus {
+        case .missing, .broken:
+            Text("暂时无法检查 X-Ray 壁纸。")
+                .font(.caption).foregroundStyle(.secondary)
+        case .unknown, .ok:
+            if model.isScanning || model.xrayStatus.values.contains(where: XRayFilter.pending.matches) {
+                Label("正在检查 X-Ray 壁纸…", systemImage: "hourglass")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if model.xrayStatus.values.contains(where: XRayFilter.failed.matches) {
+                Text("部分壁纸无法检查，已显示可识别的结果。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
 
     private var sortMenu: some View {
         Menu {
             ForEach(LibrarySort.allCases) { sort in
                 Button {
-                    withAnimation(.snappy(duration: 0.24)) {
-                        model.sort = sort
-                    }
+                    let animation = appearance.reducesMotion(system: accessibility.reduceMotion)
+                        ? nil : Animation.snappy(duration: 0.24)
+                    withAnimation(animation) { model.sort = sort }
                 } label: {
                     if model.sort == sort {
                         Label(sort.label, systemImage: "checkmark")
@@ -46,65 +73,32 @@ struct LibraryFilterBar: View {
                 }
             }
         } label: {
-            chip(icon: "arrow.up.arrow.down", text: "排序：\(model.sort.shortLabel)")
+            Label("排序：\(model.sort.shortLabel)", systemImage: "arrow.up.arrow.down")
+                .font(.callout.weight(.medium))
         }
         .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .controlSize(.large)
         .fixedSize()
-        .modifier(ChipSurface())
+        .padding(.horizontal, PKD.Control.hPadding)
+        .frame(height: PKD.Control.height)
+        .pkdGlass(in: Capsule(), interactive: true)
         .help("排序方式（会记住，下次启动沿用）")
     }
 
-    // MARK: - 密度
-
     private var densityButton: some View {
-        let currentDensity = appearance.density
-        let nextDensity: AppearanceSettings.Density = currentDensity == .standard ? .compact : .standard
+        let standard = appearance.density == .standard
         return Button {
-            appearance.density = nextDensity
+            appearance.density = standard ? .compact : .standard
         } label: {
-            chip(icon: currentDensity == .standard ? "square.grid.2x2" : "square.grid.3x3", text: nil)
-                .modifier(ChipSurface())
+            Label("网格密度", systemImage: standard ? "square.grid.2x2" : "square.grid.3x3")
+                .labelStyle(.iconOnly)
+                .font(.system(size: 14, weight: .medium))
+                .frame(width: PKD.Control.height, height: PKD.Control.height)
+                .pkdGlass(in: Circle(), interactive: true)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel("网格密度")
-        .accessibilityValue(currentDensity.label)
-        .help("当前：\(currentDensity.label)。点击切换为\(nextDensity.label)")
-    }
-
-    // MARK: - 共用外观
-
-    /// 与参考界面一致的扁平控件内容：图标 + 文字，不加任何背景
-    private func chip(icon: String, text: String?) -> some View {
-        HStack(spacing: PKD.Control.iconGap) {
-            Image(systemName: icon)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if let text {
-                Text(text)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-            }
-        }
-        .foregroundStyle(.primary)
-    }
-}
-
-/// 扁平控件外表面：26pt 高、6pt 圆角、轻微填充、无边框。
-///
-/// 必须套在 `Menu` 外层而不是 label 上——`.menuStyle(.borderlessButton)` 会把
-/// label 自身的背景吃掉，套在外面才画得出来。
-private struct ChipSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content
-            .padding(.horizontal, PKD.Control.hPadding)
-            .frame(height: PKD.Control.height)
-            .background(
-                PKD.Palette.controlFill,
-                in: RoundedRectangle(cornerRadius: PKD.Control.radius, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: PKD.Control.radius, style: .continuous))
+        .accessibilityValue(appearance.density.label)
+        .help(standard ? "切换到紧凑网格" : "切换到标准网格")
     }
 }

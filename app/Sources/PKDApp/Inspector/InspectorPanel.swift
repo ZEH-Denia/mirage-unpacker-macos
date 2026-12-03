@@ -1,12 +1,19 @@
 import SwiftUI
 
-/// 右侧检查器外壳：详情与日志共用一个面板，头部小分段切换。
-///
-/// 这样主区可以整块让给网格，日志也不再单独占一列。
+/// 右侧详情面板。开发副本可在同一区域查看诊断日志。
 struct InspectorPanel: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
+        if DevelopmentEnvironment.isDevelopment,
+           UserDefaults.standard.string(forKey: "pkd.debug.inspectorTab") == "logs" {
+            developmentPanel
+        } else {
+            DetailInspector()
+        }
+    }
+
+    private var developmentPanel: some View {
         VStack(spacing: 0) {
             header
             Divider()

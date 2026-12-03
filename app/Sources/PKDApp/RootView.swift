@@ -18,7 +18,7 @@ struct RootView: View {
         } detail: {
             ContentColumn()
                 .navigationSplitViewColumnWidth(min: PKD.Size.contentMin, ideal: 760)
-                .background(PKD.Palette.canvas)
+                .background { PKDCanvas() }
                 .inspector(isPresented: inspectorBinding) {
                     InspectorPanel()
                         .inspectorColumnWidth(
@@ -31,6 +31,8 @@ struct RootView: View {
         .navigationSplitViewStyle(.balanced)
         .tint(appearance.accentColor)
         .toolbar { toolbarContent }
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .background { PKDCanvas().ignoresSafeArea(edges: .top) }
         .frame(minWidth: PKD.Size.windowMinWidth, minHeight: PKD.Size.windowMinHeight)
         .background(
             WindowConfigurator(
@@ -61,12 +63,16 @@ struct RootView: View {
                 compactDetailOverlay
             }
         }
-        .alert("确认解包", isPresented: confirmBinding) {
+        .alert(confirmationTitle, isPresented: confirmBinding) {
             Button("取消", role: .cancel) { model.pendingConfirm = nil }
-            Button("开始解包") {
+            Button(model.pendingConfirm?.imageOnly == true ? "开始导出" : "开始解包") {
                 if let request = model.pendingConfirm {
                     model.pendingConfirm = nil
-                    model.performExtraction(request.items, imageOnly: request.imageOnly)
+                    model.performExtraction(
+                        request.items,
+                        imageOnly: request.imageOnly,
+                        sceneImageContent: request.sceneImageContent
+                    )
                 }
             }
         } message: {
@@ -131,40 +137,44 @@ struct RootView: View {
             }
         }
 
-        ToolbarItemGroup(placement: .primaryAction) {
-            Button {
-                model.refreshCurrentContext()
-            } label: {
-                Label("刷新", systemImage: "arrow.clockwise")
-            }
-            .labelStyle(.iconOnly)
-            .help("刷新当前页面（⌘R）")
-            .disabled(model.isScanning || model.isScanningStorage)
+        ToolbarItem(placement: .primaryAction) {
+            HStack(spacing: PKD.Space.xxs) {
+                Button {
+                    model.refreshCurrentContext()
+                } label: {
+                    toolbarIcon("刷新", symbol: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                .help("刷新当前页面（⌘R）")
+                .disabled(model.isScanning || model.isScanningStorage)
 
-            Button {
-                model.toggleInspector()
-            } label: {
-                Label("检查器", systemImage: "sidebar.trailing")
+                moreMenu
             }
-            .labelStyle(.iconOnly)
-            .help("显示或隐藏检查器（⌥⌘L）")
-
-            moreMenu
-
-            Button {
-                model.requestExtraction()
-            } label: {
-                Label(
-                    "解包所选",
-                    systemImage: model.settings.exportImagesOnly
-                        ? "photo.on.rectangle.angled"
-                        : "shippingbox.and.arrow.backward"
-                )
-            }
-            .labelStyle(.iconOnly)
-            .help(extractHelp)
-            .disabled(model.extractableSelection.isEmpty)
+            .padding(.horizontal, PKD.Space.xxs)
+            .pkdGlass(in: Capsule())
         }
+
+        if case .library = model.nav {
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    model.toggleInspector()
+                } label: {
+                    toolbarIcon("详情", symbol: "sidebar.trailing")
+                        .pkdGlass(in: Circle(), interactive: true)
+                }
+                .buttonStyle(.plain)
+                .help("打开或关闭壁纸详情（⌥⌘L）")
+                .disabled(model.focusedItem == nil && !model.isInspectorPresented)
+            }
+        }
+    }
+
+    private func toolbarIcon(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 14, weight: .medium))
+            .frame(width: 30, height: 30)
+            .contentShape(Circle())
     }
 
     private var navMenu: some View {
@@ -189,14 +199,6 @@ struct RootView: View {
         .help("切换页面（当前：\(model.nav.title)）")
     }
 
-    private var extractHelp: String {
-        let count = model.extractableSelection.count
-        let suffix = count > 1 ? "（\(count) 项）" : ""
-        return model.settings.exportImagesOnly
-            ? "导出所选壁纸的图片\(suffix)（⌘↩）"
-            : "解包所选壁纸\(suffix)（⌘↩）"
-    }
-
     /// 页面级命令合并进一个「更多」菜单，随导航位置变化
     private var moreMenu: some View {
         Menu {
@@ -216,7 +218,7 @@ struct RootView: View {
                         model.openOutput(for: item)
                     }
                 } label: {
-                    Label("打开输出目录", systemImage: "folder")
+                    Label("打开保存文件夹", systemImage: "folder")
                 }
                 .disabled(model.focusedItem == nil || model.history.entry(for: model.focusedItem?.id ?? "") == nil)
 
@@ -249,10 +251,12 @@ struct RootView: View {
             }
             .disabled(model.queue.activeCount == 0)
         } label: {
-            Label("更多", systemImage: "ellipsis.circle")
+            toolbarIcon("更多", symbol: "ellipsis")
         }
-        .labelStyle(.iconOnly)
+        .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
+        .frame(width: 30, height: 30)
+        .accessibilityLabel("更多")
         .help("更多操作")
     }
 
@@ -288,45 +292,31 @@ struct RootView: View {
         )
     }
 
+    private var confirmationTitle: String {
+        guard let request = model.pendingConfirm else { return "确认操作" }
+        return request.actionTitle
+    }
+
     private func confirmMessage(_ request: AppModel.ConfirmRequest) -> String {
+        let count = request.items.count
         let estimate = ByteCountFormatter.string(fromByteCount: request.estimateBytes, countStyle: .file)
-
+        let folder = request.imageOnly ? model.settings.imageExportRoot : model.settings.outputRoot
+        var lines = [
+            request.imageOnly ? "将从 \(count) 张壁纸保存图片。" : "将完整保存 \(count) 张壁纸的文件。",
+            "保存到「\(FileManager.default.displayName(atPath: folder.path))」"
+        ]
         if request.imageOnly {
-            var text = "将从 \(request.items.count) 个壁纸导出图片到：\n\(model.settings.imageExportRoot.path)"
-            text += "\n重复图片：\(model.settings.imageConflictPolicy.title)"
-            text += "\n\(model.settings.sceneImageContent.title)"
-            if model.settings.sceneImageContent != .parts {
-                var counts: [ExportAssessment.Kind: Int] = [:]
-                for item in request.items {
-                    let info = item.pkgURL.flatMap { model.infoCache[$0.path] }
-                    let kind = info.map { ExportAssessment(info: $0).kind } ?? .unknown
-                    counts[kind, default: 0] += 1
-                }
-                text += "\n\n" + ExportAssessment.Kind.allCases.compactMap { kind in
-                    guard let count = counts[kind] else { return nil }
-                    return "\(kind.title)：\(count) 项"
-                }.joined(separator: "\n")
-            }
-            text += "\n\n解包在临时目录进行，完成后只保留图片，其余自动清理。"
-            if let available = request.availableBytes {
-                text += "\n临时空间需求约 \(estimate)，当前剩余 "
-                    + ByteCountFormatter.string(fromByteCount: available, countStyle: .file)
-                if available < request.estimateBytes {
-                    text += "\n\n⚠️ 临时目录所在磁盘剩余空间可能不足。"
-                }
-            }
-            return text
+            lines.append("遇到同名图片时：\(model.settings.imageConflictPolicy.title)")
+        } else {
+            lines.append("预计占用 \(estimate)")
         }
 
-        var text = "将解包 \(request.items.count) 个壁纸，预计占用 \(estimate)。\n输出到：\(model.settings.outputRoot.path)"
-        if let available = request.availableBytes {
-            let availableText = ByteCountFormatter.string(fromByteCount: available, countStyle: .file)
-            text += "\n磁盘剩余：\(availableText)"
-            if available < request.estimateBytes {
-                text += "\n\n⚠️ 剩余空间可能不足。"
-            }
+        if let available = request.availableBytes, available < request.estimateBytes {
+            let remaining = ByteCountFormatter.string(fromByteCount: available, countStyle: .file)
+            let disk = request.imageOnly ? "临时磁盘" : "保存位置"
+            lines.append("\(disk)可能空间不足。需要约 \(estimate)，当前可用 \(remaining)。")
         }
-        return text
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -390,22 +380,42 @@ private struct ContentColumn: View {
     @ViewBuilder
     private var notice: some View {
         switch model.engineStatus {
-        case .missing(let attempted):
+        case .missing:
             NoticeBar(
                 color: .red,
                 icon: "exclamationmark.triangle.fill",
-                title: "未找到 repkg 引擎",
-                detail: attempted.prefix(2).joined(separator: "  ·  ")
+                title: "暂时无法处理壁纸",
+                detail: "请重新安装 PKD 后再试。"
             )
-        case .broken(let message):
+        case .broken:
             NoticeBar(
                 color: .orange,
                 icon: "exclamationmark.triangle.fill",
-                title: "repkg 引擎无法运行",
-                detail: message
+                title: "暂时无法处理壁纸",
+                detail: "请重启 PKD。如果仍无法使用，请重新安装。"
             )
         case .unknown, .ok:
             EmptyView()
+        }
+    }
+}
+
+private struct PKDCanvas: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var accessibility: AccessibilitySettings
+
+    var body: some View {
+        if accessibility.reduceTransparency || accessibility.increaseContrast {
+            PKD.Palette.canvas
+        } else {
+            let dark = colorScheme == .dark
+            LinearGradient(
+                colors: dark
+                    ? [Color(red: 0.115, green: 0.175, blue: 0.175), Color(red: 0.062, green: 0.081, blue: 0.108)]
+                    : [Color(red: 0.90, green: 0.95, blue: 0.93), Color(red: 0.96, green: 0.972, blue: 0.985)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         }
     }
 }

@@ -35,7 +35,7 @@ public final class LogSink: @unchecked Sendable {
     /// 只在 `ioQueue` 上访问；锁不保护它。
     private var handles: [UUID: FileHandle] = [:]
 
-    private let logDirectory: URL
+    public let logDirectory: URL
 
     public init(logDirectory: URL? = nil) {
         let base = logDirectory ?? FileManager.default.homeDirectoryForCurrentUser

@@ -69,7 +69,7 @@ struct PKDApp: App {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(!model.isReady)
 
-                Button("解包所选") {
+                Button(model.extractionActionTitle) {
                     model.requestExtraction()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
@@ -83,7 +83,7 @@ struct PKDApp: App {
 
                 Divider()
 
-                Button("打开输出目录") {
+                Button("打开保存文件夹") {
                     if let item = model.focusedItem {
                         model.openOutput(for: item)
                     }
@@ -98,6 +98,25 @@ struct PKDApp: App {
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(!model.isReady || model.focusedItem == nil)
+            }
+
+            CommandGroup(after: .help) {
+                Button("打开诊断日志文件夹") { model.openDiagnosticLogs() }
+                    .disabled(!model.isReady)
+            }
+
+            CommandGroup(before: .pasteboard) {
+                if case .library = model.nav {
+                    Button("全选壁纸") {
+                        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                            editor.selectAll(nil)
+                        } else {
+                            model.selectAllInCurrentContext()
+                        }
+                    }
+                    .keyboardShortcut("a", modifiers: .command)
+                    .disabled(!model.isReady)
+                }
             }
 
             CommandMenu("任务") {
@@ -138,17 +157,17 @@ struct PKDApp: App {
 
                 Divider()
 
-                Button(model.isInspectorPresented ? "隐藏检查器" : "显示检查器") {
+                Button(model.isInspectorPresented || model.isDetailSheetPresented ? "隐藏详情" : "显示详情") {
                     model.toggleInspector()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
-                .disabled(!model.isReady)
+                .disabled(!model.isReady || (model.compactDetailMode && model.focusedItem == nil && !model.isDetailSheetPresented))
 
-                Button("清空日志") {
-                    model.logController.clear()
+                if DevelopmentEnvironment.isDevelopment {
+                    Button("清空日志") { model.logController.clear() }
+                        .keyboardShortcut("k", modifiers: .command)
+                        .disabled(!model.logController.hasContent)
                 }
-                .keyboardShortcut("k", modifiers: .command)
-                .disabled(!model.logController.hasContent)
 
                 Button(model.columnVisibility == .detailOnly ? "显示侧栏" : "隐藏侧栏") {
                     model.setColumnVisibility(

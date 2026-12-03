@@ -1,10 +1,7 @@
 import SwiftUI
 import PKDKit
 
-/// 检查器里的详情：为 260–340pt 的窄栏改写。
-///
-/// 与原来的整页详情相比：预览改成 16:9 自适应高度（不再写死 300）、
-/// 元数据一律纵向排列、包内条目默认折叠，保证一屏能看到关键信息。
+/// 壁纸预览、可用的导出操作和结果入口。
 struct DetailInspector: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
@@ -16,7 +13,7 @@ struct DetailInspector: View {
             ContentUnavailableView {
                 Label("未选择壁纸", systemImage: "square.grid.2x2")
             } description: {
-                Text("在主区网格里点一张壁纸查看详情；按住 ⌘ 或 ⇧ 可多选")
+                Text("选择一张壁纸即可查看。")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -27,14 +24,10 @@ struct DetailInspector: View {
             VStack(alignment: .leading, spacing: PKD.Space.m) {
                 preview(item)
                 header(item)
-                exportAssessment(item)
                 actions(item)
-                Divider()
-                metadata(item)
-                Divider()
-                entries(item)
+                exportNote(item)
             }
-            .padding(PKD.Space.m)
+            .padding(PKD.Space.l)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: item.id) {
@@ -82,7 +75,6 @@ struct DetailInspector: View {
     private func metaLine(_ item: WallpaperItem) -> String {
         var parts = [item.typeLabel]
         if item.pkgSize > 0 { parts.append(item.sizeText) }
-        if !item.contentRating.isEmpty { parts.append(item.contentRating) }
         if case .loaded(true) = model.xrayState(for: item.id) { parts.append("含 X-Ray") }
         return parts.joined(separator: " · ")
     }
@@ -90,26 +82,21 @@ struct DetailInspector: View {
     // MARK: - 操作
 
     @ViewBuilder
-    private func exportAssessment(_ item: WallpaperItem) -> some View {
-        if let pkg = item.pkgURL {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("导出前分析").font(.caption.weight(.semibold))
-                if let info = model.infoCache[pkg.path] {
-                    let assessment = ExportAssessment(info: info)
-                    Text(assessment.title).font(.callout.weight(.medium))
-                    Text(assessment.explanation).font(.caption).foregroundStyle(.secondary)
-                } else if model.loadingInfo.contains(pkg.path) {
-                    Label("正在读取包结构…", systemImage: "hourglass")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("暂无法分析包结构，导出时会再次检查。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Button("重新分析") { model.loadInfo(for: item) }.controlSize(.small)
-                }
+    private func exportNote(_ item: WallpaperItem) -> some View {
+        if !item.isExtractable {
+            Text("这张壁纸无法导出，可尝试选择其他壁纸。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if model.canExportSceneImages(for: item),
+                  model.settings.sceneImageContent != .parts,
+                  let pkg = item.pkgURL,
+                  let info = model.infoCache[pkg.path] {
+            let kind = ExportAssessment(info: info).kind
+            if kind == .model || kind == .layered {
+                Text("导出的整图是静态图片，画面可能与播放时不同。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 
@@ -121,21 +108,22 @@ struct DetailInspector: View {
                 model.toggleFavorite(item)
             } label: {
                 Label(model.collections.favoriteIDs.contains(item.id) ? "已收藏" : "收藏", systemImage: model.collections.favoriteIDs.contains(item.id) ? "star.fill" : "star")
-            }.controlSize(.small)
+            }
+            .pkdPillButton()
+            .controlSize(.small)
             Button {
                 model.requestExtraction(for: [item])
             } label: {
                 Label(
-                    imageOnly ? (scene ? model.settings.sceneImageContent.actionTitle : "导出此壁纸图片") : "解包此壁纸",
+                    imageOnly && !scene ? "导出图片" : model.extractionActionTitle,
                     systemImage: imageOnly
                         ? "photo.on.rectangle.angled"
                         : "shippingbox.and.arrow.backward"
                 )
                 .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
-            .frame(height: 30)
+            .pkdPillButton(prominent: true)
+            .controlSize(.large)
             .disabled(!item.isExtractable)
 
             if scene, !imageOnly {
@@ -145,124 +133,23 @@ struct DetailInspector: View {
                     Label(model.settings.sceneImageContent.actionTitle, systemImage: "photo.on.rectangle.angled")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
+                .pkdPillButton()
                 .controlSize(.regular)
             }
 
             HStack(spacing: PKD.Space.xs) {
                 if model.history.entry(for: item.id) != nil {
-                    Button("查看图片") { model.showResults(for: item) }
+                    Button("查看导出图片") { model.showResults(for: item) }
                     Button {
                         model.openOutput(for: item)
                     } label: {
-                        Label("打开输出", systemImage: "folder")
+                        Label("打开保存文件夹", systemImage: "folder")
                     }
                 }
 
-                Button {
-                    model.revealInFinder(item.pkgURL ?? item.folderURL)
-                } label: {
-                    Label("在 Finder 中显示", systemImage: "magnifyingglass")
-                }
             }
+            .pkdPillButton()
             .controlSize(.small)
-        }
-    }
-
-    // MARK: - 元数据
-
-    private func metadata(_ item: WallpaperItem) -> some View {
-        VStack(alignment: .leading, spacing: PKD.Space.xs) {
-            if item.id.hasPrefix("local-") {
-                Text("临时导入，仅在本次会话保留；原始文件未复制或修改。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            KeyValueRow(item.id.hasPrefix("local-") ? "本地素材标识" : "Workshop ID", vertical: true) {
-                Text(item.id)
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-            }
-
-            KeyValueRow(model.settings.exportImagesOnly ? "图片导出目录" : "输出目录", vertical: true) {
-                let root = model.settings.exportImagesOnly
-                    ? model.settings.imageExportRoot
-                    : model.settings.outputRoot
-                let content = model.settings.exportImagesOnly ? model.settings.sceneImageContent : .both
-                Text(OutputLayout.outputDirectory(for: item, root: root, sceneImages: content).path)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .lineLimit(3)
-            }
-
-            if case .loaded(true) = model.xrayState(for: item.id) {
-                KeyValueRow("X-Ray", vertical: true) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("解包时自动分离正常层与 X-Ray 层")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        if let entry = model.history.entry(for: item.id) {
-                            if let clean = entry.xrayCleanFile {
-                                Text("正常层：\(clean)")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            if let layer = entry.xrayLayerFile {
-                                Text("X-Ray 层：\(layer)")
-                                    .font(.caption)
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                }
-            }
-
-            if let issue = item.issue {
-                KeyValueRow("提示", vertical: true) {
-                    Text(issueText(issue))
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-            }
-        }
-    }
-
-    private func issueText(_ issue: ProjectIssue) -> String {
-        switch issue {
-        case .missing: return "缺少 project.json，标题回退为文件夹名"
-        case .unreadable(let message): return message
-        case .noPackage: return "该目录下没有 pkg 文件（视频类壁纸通常如此）"
-        case .unsupportedType(let type): return "类型为 \(type)，不支持解包"
-        case .previewMissing(let name): return "预览图 \(name) 不存在"
-        }
-    }
-
-    // MARK: - 包内条目
-
-    @ViewBuilder
-    private func entries(_ item: WallpaperItem) -> some View {
-        VStack(alignment: .leading, spacing: PKD.Space.xs) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("包内条目").font(.headline)
-                Spacer()
-                if let key = item.pkgURL?.path, let info = model.infoCache[key] {
-                    Text("\(info.entries.count) 项 · \(ByteCountFormatter.string(fromByteCount: info.totalBytes, countStyle: .file))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if let key = item.pkgURL?.path, let info = model.infoCache[key] {
-                EntryListView(info: info)
-            } else if item.pkgURL == nil {
-                Text("没有 pkg 文件").font(.caption).foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: PKD.Space.xs) {
-                    ProgressView().controlSize(.small)
-                    Text("正在读取包结构…").font(.caption).foregroundStyle(.secondary)
-                }
-            }
         }
     }
 }

@@ -34,6 +34,7 @@ struct NavigationSidebar: View {
     private func navRow(_ item: NavItem) -> some View {
         HStack(spacing: PKD.Space.xs) {
             Label(item.title, systemImage: item.icon)
+                .font(.callout.weight(model.nav == item ? .semibold : .regular))
 
             Spacer(minLength: PKD.Space.xxs)
 

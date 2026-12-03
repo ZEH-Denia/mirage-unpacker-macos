@@ -791,12 +791,16 @@ func runSceneExportContentTest(directory: URL) async {
         let settings = SettingsStore(defaults: defaults)
         settings.convertTextures = false
         settings.flattenOutput = preference == "complete"
+        let override: SceneImageContent? = preference == "parts" ? .parts : nil
+        if override != nil { settings.sceneImageContent = .complete }
         let pkg = directory.appendingPathComponent(package)
         let item = WallpaperItem(id: package == "scene.pkg" ? "scene" : package,
                                  folderURL: directory, title: package == "scene.pkg" ? "shared" : "场景/测试",
                                  type: "scene", previewURL: nil,
                                  pkgURL: pkg, contentRating: "", tags: [], pkgSize: 0, issue: nil)
-        guard let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: destination).first else {
+        guard let job = queue.enqueue(
+            items: [item], settings: settings, imageExportDestination: destination, sceneImageContent: override
+        ).first else {
             check(false, "无法创建场景导出任务")
             return
         }

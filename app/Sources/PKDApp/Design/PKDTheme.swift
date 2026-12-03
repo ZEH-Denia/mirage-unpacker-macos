@@ -13,26 +13,14 @@ import AppKit
 /// | `.callout.weight(.medium)` 行标题 | 队列行              | `.body` + medium 字重         |
 /// | 等宽 11pt                       | 日志                  | 保留（11pt ≥ 10pt，合理例外）  |
 enum PKD {
-    /// 圆角只有两档：控件 6、卡片 12。替代原先 4/7/8/10/14 并存。
     enum Radius {
-        static let control: CGFloat = 6
-        static let card: CGFloat = 12
-        /// 底部悬浮条
-        static let bar: CGFloat = 14
+        static let card: CGFloat = 14
     }
 
-    /// 控件度量：统一按钮/菜单/输入框的形状与尺寸。
-    ///
-    /// 取自 Mirage 参考界面实测：按钮高约 24pt、圆角约 5–6pt、扁平填充无边框。
-    /// 这里取 26pt 高度，既贴近参考，又留出 macOS 的点击热区。
     enum Control {
-        static let height: CGFloat = 26
-        static let radius: CGFloat = 6
-        static let hPadding: CGFloat = 10
-        static let iconGap: CGFloat = 6
-        /// 输入框（搜索）比按钮略高，圆角稍大
-        static let fieldHeight: CGFloat = 28
-        static let fieldRadius: CGFloat = 8
+        static let height: CGFloat = 34
+        static let hPadding: CGFloat = 14
+        static let fieldHeight: CGFloat = 36
     }
 
     /// 4pt 基准的间距阶梯。
@@ -45,12 +33,8 @@ enum PKD {
         static let xl: CGFloat = 32
     }
 
-    /// 页面左右基准。
-    ///
-    /// 与 macOS 分栏工具栏标题的默认 leading inset 对齐；页头、卡片网格、页脚
-    /// 共用同一条左准线，主区不会比工具栏标题多缩进一档。
     enum Layout {
-        static let pageInset: CGFloat = 12
+        static let pageInset: CGFloat = 24
     }
 
     enum Size {
@@ -59,7 +43,7 @@ enum PKD {
         static let gridMin: CGFloat = 190
         static let gridMax: CGFloat = 260
         /// 页头里搜索框的最大宽度
-        static let searchWidth: CGFloat = 420
+        static let searchWidth: CGFloat = 300
         static let heroWide: CGFloat = 300
         static let heroMedium: CGFloat = 240
         static let heroNarrow: CGFloat = 180

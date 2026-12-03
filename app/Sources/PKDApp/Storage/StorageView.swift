@@ -86,14 +86,10 @@ struct StorageView: View {
 
     private var warnings: some View {
         VStack(alignment: .leading, spacing: PKD.Space.xxs) {
-            ForEach(model.storageRootWarnings, id: \.self) { warning in
-                Label(warning, systemImage: "exclamationmark.triangle.fill")
-                    .font(.callout)
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Text("列表仍会显示这些目录，但无法证明来源的条目一律只读，不会进入普通清理计划；"
-                 + "有 PKD 成功历史记录的旧产物可在行内逐项检查。")
+            Label("部分文件夹无法安全清理", systemImage: "exclamationmark.triangle.fill")
+                .font(.callout)
+                .foregroundStyle(.orange)
+            Text("可以查看只读条目。标记为「可逐项检查」的旧产物仍可单独确认。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -225,8 +221,8 @@ struct StorageView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                if let note = item.note, !item.isTrashable {
-                    Text(note)
+                if item.note != nil, !item.isTrashable {
+                    Text(item.canReviewLegacy ? "请确认文件夹内容后再清理。" : "该文件夹无法通过 PKD 清理。")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
@@ -292,7 +288,7 @@ struct StorageView: View {
 
 // MARK: - 确认面板
 
-/// 清理确认面板：完整列出将被移动的目录、数量和总大小，取消是默认动作。
+/// 清理确认面板：逐项列出文件夹，并提供 Finder 定位供用户核对。
 private struct CleanupConfirmSheet: View {
     let plan: CleanupPlan
     let onCancel: () -> Void
@@ -314,14 +310,16 @@ private struct CleanupConfirmSheet: View {
             Text(summary.headline)
                 .font(.callout)
 
-            Text(summary.safetyNote)
+            Text(summary.isLegacyReview
+                 ? "旧产物可能包含你自己加入的文件。请先在 Finder 中核对。文件移到废纸篓后可恢复。"
+                 : summary.safetyNote)
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: PKD.Space.xs) {
                     ForEach(summary.rows) { row in
-                        rowView(row)
+                        rowView(row, canReveal: true)
                     }
 
                     if summary.rejectedCount > 0 {
@@ -330,7 +328,7 @@ private struct CleanupConfirmSheet: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         ForEach(summary.rejectedRows) { row in
-                            rowView(row)
+                            rowView(row, canReveal: false)
                         }
                     }
                 }
@@ -353,16 +351,27 @@ private struct CleanupConfirmSheet: View {
         .frame(width: 620)
     }
 
-    private func rowView(_ row: StorageCleanupSummary.Row) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(row.path)
-                .font(.callout.monospaced())
-                .textSelection(.enabled)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(row.meta)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func rowView(_ row: StorageCleanupSummary.Row, canReveal: Bool) -> some View {
+        let url = URL(fileURLWithPath: row.path)
+        let parent = url.deletingLastPathComponent()
+        return HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(FileManager.default.displayName(atPath: url.path))
+                    .font(.callout.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(canReveal
+                     ? "位于「\(FileManager.default.displayName(atPath: parent.path))」 · \(row.meta)"
+                     : "文件夹已变化或无法安全清理。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if canReveal {
+                Button("在 Finder 中显示") {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                }
+                .controlSize(.small)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
