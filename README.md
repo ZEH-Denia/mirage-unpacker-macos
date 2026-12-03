@@ -101,6 +101,8 @@ cd mirage-unpacker-macos
 cp -R app/dist/PKD.app /Applications/
 ```
 
+已有本地构建时也需重新运行 `./tools/build-repkg.sh`，让解包器应用原子写入补丁。
+
 ### 发布应用内更新
 
 每个发布版本都递增 `VERSION`，构建号默认使用相同的数字版本。打包后在生成 appcast 的同一台 Mac 上运行 Sparkle 工具，签名私钥保存在该用户的登录钥匙串中：
@@ -111,6 +113,8 @@ VERSION=1.8.0 # 替换为本次发布版本
 (cd app && ./scripts/package-release.sh "$VERSION")
 (cd app && ./scripts/generate-appcast.sh "$VERSION" "v$VERSION")
 ```
+
+打包前会校验应用签名。替换更新源前会用应用内置的发布公钥校验 appcast 和 DMG，并核对版本、下载地址与大小。
 
 先把 DMG 上传到对应 GitHub Release，再提交 `updates/appcast.xml`。GitHub Actions 会把签名 feed 部署到 GitHub Pages。EdDSA 私钥不放进仓库或 App；丢失时旧安装无法验证换钥更新，需要用户从 Releases 手动安装。
 
@@ -353,9 +357,9 @@ cd app && ./scripts/verify.sh              # 日常回归（arm64 + --disable-sa
 cd app && ./scripts/verify.sh --with-matrix # 追加真实场景矩阵（需要工坊目录与 Mirage）
 ```
 
-覆盖：单元测试 161、多层渲染 27、场景语义 132（含骨骼蒙皮与七类异常回退）、图片冲突 11、队列 10、共享纹理队列 5、合成可重复基线、存储安全回归、LogSink 生命周期、动画纹理、场景金标准 30、证据工具安全策略。
+覆盖：单元测试 175、多层渲染 28、场景语义 132（含骨骼蒙皮与七类异常回退）、图片冲突 11、队列 10、共享纹理队列 5、合成可重复基线、存储安全回归、LogSink 生命周期、动画纹理、RePKG 原子写入 3、场景金标准 30、证据工具安全策略。
 
-`verify.sh` **如实区分**通过 / 失败 / 必需项未验证：runner 自身非零退出、**任何阶段的通过项数与约定不符**（含单测 161、合成基线 29、存储 129、证据工具 29 与各 runner）、必需脚本缺失，一律记**失败**；只有显式 `--skip-lifecycle` 或明确的前置缺失项才记「必需项未验证」，并以退出码 3 结束，不会被算作通过。历史真实基线 `extracted/<历史基线目录>` 已不可恢复，日常只作为**覆盖缺口**单列（退出码 0 时也清晰显示），加 `--with-real-baseline` 才当作验收项。日常回归**不比对** `updates/appcast.xml` 与本机预览版本——公开 feed 与本地预览允许不同版本。
+`verify.sh` **如实区分**通过 / 失败 / 必需项未验证：runner 自身非零退出、**要求计数的阶段缺少计数或与约定不符**（含单测 175、合成基线 29、存储 189、证据工具 29 与各 runner）、必需脚本缺失，一律记**失败**；只有显式 `--skip-lifecycle` 或明确的前置缺失项才记「必需项未验证」，并以退出码 3 结束，不会被算作通过。历史真实基线 `extracted/<历史基线目录>` 已不可恢复，日常只作为**覆盖缺口**单列（退出码 0 时也清晰显示），加 `--with-real-baseline` 才当作验收项。日常回归**不比对** `updates/appcast.xml` 与本机预览版本——公开 feed 与本地预览允许不同版本。
 
 ## 许可
 

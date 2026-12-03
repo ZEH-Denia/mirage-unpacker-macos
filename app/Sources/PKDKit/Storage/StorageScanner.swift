@@ -34,7 +34,7 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
     public let sizeBytes: Int64
     public let fileCount: Int
     public let modified: Date?
-    /// 归属可信等级：只有 `owned` / `legacy` 允许进入清理计划。
+    /// 归属可信等级，用于区分普通清理和旧产物逐项检查。
     public let ownership: OutputOwnershipLevel
     /// 是否允许被选中清理（根边界、归属、符号链接、重复项都通过才为 true）。
     public let isTrashable: Bool
@@ -47,6 +47,7 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
     public let rootCanonicalPath: String
     /// 扫描时记录的设备/inode/大小/修改时间，作为确认前快照。
     public let identity: StorageItemIdentity?
+    let ownedMarkerToken: String?
 
     public init(url: URL,
                 kind: Kind,
@@ -59,7 +60,8 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
                 canReviewLegacy: Bool = false,
                 note: String? = nil,
                 rootCanonicalPath: String = "",
-                identity: StorageItemIdentity? = nil) {
+                identity: StorageItemIdentity? = nil,
+                ownedMarkerToken: String? = nil) {
         self.id = StorageScanner.canonicalPath(url)
         self.url = url
         self.kind = kind
@@ -73,6 +75,7 @@ public struct StorageItem: Identifiable, Sendable, Hashable {
         self.note = note
         self.rootCanonicalPath = rootCanonicalPath
         self.identity = identity
+        self.ownedMarkerToken = ownedMarkerToken
     }
 
     public var sizeText: String {
@@ -336,15 +339,12 @@ public enum StorageScanner {
                 if !boundaryOK { note = "已不在输出目录的直接子项位置（可能被移动或替换）" }
             }
 
-            let hasOwnershipRecord = ownership.recordsByCanonicalPath[canonical] != nil
-            // 旧产物逐项检查候选：仅限当前安全输出根下的普通直接子目录、PKD 成功历史记录过、
-            // 且没有新版归属记录（避免绕过被篡改/内容不符的 owned 校验）。仍需完整内容指纹才可用。
+            // 旧产物候选需来自成功历史，位于安全输出根下，且没有新版归属证据。
             let legacyReviewEligible = historyRecorded
-                && !hasOwnershipRecord
                 && (kind == .extracted || kind == .images)
                 && boundaryOK
                 && rootVerdict.isSafe
-                && !isSymlink
+                && legacyEvidenceRejection(for: url, canonical: canonical, ownership: ownership) == nil
 
             // 第一步：只看「归属候选」（路径 + inode + 标记），不算内容指纹（大目录也便宜）。
             var candidate: OwnershipCandidate = .none(reason: "无法证明是本应用产物")
@@ -422,7 +422,9 @@ public enum StorageScanner {
                                canReviewLegacy: canReviewLegacy,
                                note: note,
                                rootCanonicalPath: rootCanonical,
-                               identity: fullIdentity ?? cheapIdentity)
+                               identity: fullIdentity ?? cheapIdentity,
+                               ownedMarkerToken: ownershipLevel == .owned
+                                   ? ownership.recordsByCanonicalPath[canonical]?.token : nil)
         }
 
         // 1) 完整解包产物根
@@ -546,8 +548,8 @@ public enum StorageScanner {
             guard identity.device == record.device, identity.inode == record.inode else {
                 return .none(reason: "归属记录的 inode 与当前目录不一致，已设为只读")
             }
-            if let marker = OutputOwnershipStore.readMarker(in: directory), marker.token != record.token {
-                return .none(reason: "目录内标记与归属记录不一致，已设为只读")
+            guard OutputOwnershipStore.readMarker(in: directory)?.token == record.token else {
+                return .none(reason: "目录内标记缺失、不可读或与归属记录不一致，已设为只读")
             }
             return .owned(record)
         }
@@ -559,6 +561,22 @@ public enum StorageScanner {
             return .none(reason: "旧产物（无新版归属证据）")
         }
         return .none(reason: nil)
+    }
+
+    private static func legacyEvidenceRejection(for directory: URL,
+                                                canonical: String,
+                                                ownership: OutputOwnershipSnapshot) -> String? {
+        guard ownership.allowsLegacyReview else { return "归属记录不可信，旧产物逐项清理已停用" }
+        guard ownership.recordsByCanonicalPath[canonical] == nil,
+              !OutputOwnershipStore.markerExists(in: directory) else {
+            return "该目录已有新版归属证据，不能按旧产物清理"
+        }
+        return nil
+    }
+
+    private static func ownsCurrentMarker(_ item: StorageItem) -> Bool {
+        guard let token = item.ownedMarkerToken else { return false }
+        return OutputOwnershipStore.readMarker(in: item.url)?.token == token
     }
 
     /// 用完整内容指纹确认候选：任何不一致都 fail closed。
@@ -700,6 +718,10 @@ public enum StorageScanner {
                 rejections.append(.init(path: canonical, reason: "该条目不可清理（\(item.note ?? "未通过安全校验")）"))
                 continue
             }
+            if item.ownership == .owned && !ownsCurrentMarker(item) {
+                rejections.append(.init(path: canonical, reason: "目录归属标记已变化"))
+                continue
+            }
             guard let snapshot = item.identity else {
                 rejections.append(.init(path: canonical, reason: "缺少确认前状态快照"))
                 continue
@@ -768,8 +790,11 @@ public enum StorageScanner {
         guard item.kind == .extracted || item.kind == .images else {
             return rejection("仅支持当前输出根下直接子目录形式的旧产物")
         }
-        guard ownership.recordsByCanonicalPath[canonical] == nil else {
-            return rejection("该目录已有新的归属记录，请使用普通清理流程")
+        guard ownership.legacyCanonicalPaths.contains(canonical) else {
+            return rejection("成功历史已变化，请重新扫描")
+        }
+        if let reason = legacyEvidenceRejection(for: item.url, canonical: canonical, ownership: ownership) {
+            return rejection(reason)
         }
         guard !fs.isSymbolicLink(item.url) else { return rejection("目标已变成符号链接") }
         guard let snapshot = item.identity,
@@ -843,17 +868,25 @@ public enum StorageScanner {
                     continue
                 }
             }
-            if plan.mode == .legacyReview, let ownership,
-               ownership.recordsByCanonicalPath[canonical] != nil {
-                skip("该目录已出现新的归属记录，请使用普通清理流程")
-                continue
-            }
             guard let current = fs.identityFull(item.url), current.isDirectory else {
                 skip("确认时目录已不存在或无法读取")
                 continue
             }
             guard current.matchesExactly(snapshot) else {
                 skip("确认前后目录状态不一致（可能被替换、重定向或内容已变化）")
+                continue
+            }
+            if plan.mode == .legacyReview {
+                guard let ownership, ownership.legacyCanonicalPaths.contains(canonical) else {
+                    skip("缺少当前归属快照或成功历史已变化")
+                    continue
+                }
+                if let reason = legacyEvidenceRejection(for: item.url, canonical: canonical, ownership: ownership) {
+                    skip(reason)
+                    continue
+                }
+            } else if item.ownership == .owned && !ownsCurrentMarker(item) {
+                skip("确认时目录归属标记已变化")
                 continue
             }
             do {

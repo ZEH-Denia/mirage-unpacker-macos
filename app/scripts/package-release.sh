@@ -16,12 +16,13 @@ OUT="$ROOT/dist/Mirage-Unpacker-for-macOS-$VERSION.dmg"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/pkd-release-dmg.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 
-rm -f "$OUT"
 # 以 ditto 保留 app bundle 的资源分支、扩展属性和框架符号链接。
 ditto "$APP" "$STAGING/PKD.app"
+codesign --verify --deep --strict "$STAGING/PKD.app"
 ln -s /Applications "$STAGING/Applications"
 
 # 压缩只读磁盘映像可直接挂载安装；Sparkle 也可使用同一个 DMG 更新。
+rm -f "$OUT"
 diskutil image create from \
   --volumeName "Mirage Unpacker $VERSION" \
   --format UDZO \

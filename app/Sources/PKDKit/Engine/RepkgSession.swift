@@ -23,6 +23,7 @@ final class ExtractLinePump: @unchecked Sendable {
         var fatal: RepkgEvent.FatalSignal?
         var entriesStarted: Int
         var entriesSkipped: Int
+        var skippedPaths: Set<String>
         var warnings: [String]
         var progress: ExtractProgress
     }
@@ -31,13 +32,16 @@ final class ExtractLinePump: @unchecked Sendable {
     private var parser = RepkgOutputParser()
     private var tracker: ProgressTracker
     private var warnings: [String] = []
+    private var skippedPaths: Set<String>?
     private let onEvent: @Sendable (RepkgEvent) -> Void
     private let onProgress: @Sendable (ExtractProgress) -> Void
 
     init(expected: PkgInfo?,
+         verifySkippedEntries: Bool,
          onEvent: @escaping @Sendable (RepkgEvent) -> Void,
          onProgress: @escaping @Sendable (ExtractProgress) -> Void) {
         self.tracker = ProgressTracker(expected: expected)
+        self.skippedPaths = verifySkippedEntries ? [] : nil
         self.onEvent = onEvent
         self.onProgress = onProgress
     }
@@ -57,6 +61,8 @@ final class ExtractLinePump: @unchecked Sendable {
             return
         }
         switch event {
+        case .entrySkipped(let path):
+            skippedPaths?.insert(path)
         case .textureWarning(let kind):
             warnings.append(kind == .read ? "纹理读取失败" : "纹理写入失败")
         case .projectJSONWarning(let message):
@@ -82,6 +88,7 @@ final class ExtractLinePump: @unchecked Sendable {
             fatal: parser.fatal,
             entriesStarted: parser.entriesStarted,
             entriesSkipped: parser.entriesSkipped,
+            skippedPaths: skippedPaths ?? [],
             warnings: warnings,
             progress: tracker.progress
         )
@@ -146,9 +153,11 @@ public final class RepkgSession: @unchecked Sendable {
 
     public func extract(_ request: ExtractRequest,
                         expected: PkgInfo?,
+                        verifySkippedEntries: Bool = false,
                         onEvent: @escaping @Sendable (RepkgEvent) -> Void = { _ in },
                         onProgress: @escaping @Sendable (ExtractProgress) -> Void = { _ in }) async -> ExtractReport {
-        let pump = ExtractLinePump(expected: expected, onEvent: onEvent, onProgress: onProgress)
+        let pump = ExtractLinePump(expected: expected, verifySkippedEntries: verifySkippedEntries,
+                                   onEvent: onEvent, onProgress: onProgress)
         pump.begin()
 
         // 工作目录必须真实存在，否则 Process 起不来；
@@ -188,6 +197,12 @@ public final class RepkgSession: @unchecked Sendable {
         let state = pump.snapshot()
         let outputFileCount = Self.countFiles(in: request.outputDirectory)
         let missing = Self.missingEntries(expected: expected, in: request.outputDirectory, request: request)
+        let unverified = Self.unverifiedSkippedEntries(state.skippedPaths, expected: expected, request: request)
+        var warnings = state.warnings
+        if !unverified.isEmpty {
+            let names = unverified.prefix(3).joined(separator: "、")
+            warnings.append("\(unverified.count) 个已跳过文件长度不符或无法校验：\(names)")
+        }
 
         var facts = ExtractVerdict.Facts()
         facts.sawDone = state.sawDone
@@ -199,13 +214,14 @@ public final class RepkgSession: @unchecked Sendable {
         facts.outputFileCount = outputFileCount
         facts.wasCancelled = output.wasCancelled
         facts.missingEntries = missing
+        facts.hasUnverifiedSkippedEntries = !unverified.isEmpty
         facts.sawUnrecognizedExtension = output.stdoutLines.contains { $0.hasPrefix("Unrecognized file extension: ") }
 
         return ExtractReport(
             verdict: ExtractVerdict.decide(facts),
             entriesExtracted: state.entriesStarted,
             entriesSkipped: state.entriesSkipped,
-            warnings: state.warnings,
+            warnings: warnings,
             missingEntries: missing,
             stderrTail: Array(output.stderrLines.suffix(20)),
             exitCode: output.exitCode,
@@ -259,5 +275,36 @@ public final class RepkgSession: @unchecked Sendable {
             }
         }
         return missing
+    }
+
+    private static func unverifiedSkippedEntries(_ paths: Set<String>, expected: PkgInfo?,
+                                                 request: ExtractRequest) -> [String] {
+        guard !paths.isEmpty else { return [] }
+        guard let expected else { return paths.sorted() }
+
+        let directory = request.outputDirectory
+        let isCaseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames ?? true
+        func pathKey(_ url: URL) -> String {
+            let path = url.standardizedFileURL.path
+            return isCaseSensitive ? path : path.lowercased()
+        }
+
+        // 合并平铺模式中同名的包内条目。原始 .tex 和转换后的图片分别落盘，
+        // 所以仍用包内的长度校验原始 .tex。跳过的外部 project.json 等文件不属于包内条目。
+        let byPath = Dictionary(grouping: expected.entries) { entry in
+            let name = request.flatten ? (entry.path as NSString).lastPathComponent : entry.path
+            return pathKey(directory.appendingPathComponent(name))
+        }
+        return paths.sorted().compactMap { path in
+            let output = URL(fileURLWithPath: path)
+            guard let entries = byPath[pathKey(output)] else { return nil }
+            let values = try? output.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            if let size = values?.fileSize, values?.isRegularFile == true,
+               entries.contains(where: { $0.size == Int64(size) }) {
+                return nil
+            }
+            return entries.first?.path
+        }
     }
 }

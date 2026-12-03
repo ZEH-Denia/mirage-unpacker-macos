@@ -1,7 +1,7 @@
 import Foundation
 import PKDKit
 
-// Offscreen regression for JobQueue concurrency=2: normal completion + cancel.
+// Offscreen regressions for concurrent completion, cancellation and interrupted output.
 // Usage: fault-concurrency-tests <scratch> <real-engine> <pkg> <fake-slow-engine>
 
 @main
@@ -47,13 +47,25 @@ struct ConcurrencyTests {
         let log = LogSink(logDirectory: base.appendingPathComponent("logs"))
         let queue = JobQueue(engineURL: real, log: log, temporaryBase: base)
         queue.concurrency = 2
-        let jobs = queue.enqueue(items: [item(pkg, "c1", "并发一"), item(pkg, "c2", "并发二")], settings: settings)
+        let firstItem = item(pkg, "c1", "并发一")
+        let firstOutput = OutputLayout.outputDirectory(for: firstItem, root: settings.outputRoot)
+        let existing = firstOutput.appendingPathComponent("readme.txt")
+        do {
+            try FileManager.default.createDirectory(at: firstOutput, withIntermediateDirectories: true)
+            try Data().write(to: existing)
+        } catch {
+            print("无法准备已有产物：\(error.localizedDescription)")
+            exit(2)
+        }
+        let jobs = queue.enqueue(items: [firstItem, item(pkg, "c2", "并发二")], settings: settings)
         check("enqueue two", jobs.count == 2)
         let done = await waitTerminal(jobs, 60)
         check("concurrent 2 completes", done, jobs.map { $0.state.label }.joined(separator: ","))
         check("concurrent 2 both success", jobs.allSatisfy { if case .succeeded = $0.state { return true }; return false },
               jobs.map { $0.state.label }.joined(separator: ","))
         check("concurrent 2 both output files", jobs.allSatisfy { (try? FileManager.default.contentsOfDirectory(atPath: $0.outputDirectory.path).count) ?? 0 > 0 })
+        check("first attempt still skips an existing file", jobs.first?.state == .succeeded
+              && (try? existing.resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0)
 
         // Cancel both with a fake slow extract (fast info) and concurrency 2.
         let cancelQueue = JobQueue(engineURL: slow, log: log, temporaryBase: base.appendingPathComponent("cancelbase"))
@@ -66,8 +78,42 @@ struct ConcurrencyTests {
         check("cancel all terminal", cancelled, cancelJobs.map { $0.state.label }.joined(separator: ","))
         check("cancel all states", cancelJobs.allSatisfy { $0.state == .cancelled })
         check("cancel all no temp leases", ((try? FileManager.default.contentsOfDirectory(atPath: TemporaryOutputs.root(base: base.appendingPathComponent("cancelbase")).path)) ?? []).isEmpty)
+        await checkInterruptedOutput(base: base, real: real, pkg: pkg, settings: settings, log: log)
         defaults.removePersistentDomain(forName: suite)
         if failures.isEmpty { print("ALL CONCURRENCY TESTS PASSED") }
         else { print("FAILURES: \(failures.joined(separator: ", "))"); exit(1) }
+    }
+
+    @MainActor private static func checkInterruptedOutput(base: URL, real: URL, pkg: URL,
+                                                         settings: SettingsStore, log: LogSink) async {
+        let engine = base.appendingPathComponent("engine-interrupted")
+        let script = #"""
+        #!/bin/sh
+        if [ "$1" = "extract" ] && [ ! -e "$0.attempt" ]; then
+          /usr/bin/touch "$0.attempt" && /bin/mkdir -p "$4" && : > "$4/readme.txt"
+          exit 1
+        fi
+        exec "$(/bin/cat "$0.real")" "$@"
+        """#
+        do {
+            try script.write(to: engine, atomically: true, encoding: .utf8)
+            try real.path.write(to: engine.appendingPathExtension("real"), atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: engine.path)
+        } catch {
+            check("prepare interrupted output fixture", false, error.localizedDescription)
+            return
+        }
+
+        let queue = JobQueue(engineURL: engine, log: log, temporaryBase: base)
+        let jobs = queue.enqueue(items: [item(pkg, "retry", "中断后重试")], settings: settings)
+        guard let job = jobs.first, await waitTerminal(jobs, 15) else {
+            check("retry rejects incomplete output", false, "任务未结束")
+            return
+        }
+        let output = job.outputDirectory.appendingPathComponent("readme.txt")
+        let size = try? output.resourceValues(forKeys: [.fileSizeKey]).fileSize
+        check("retry preserves the existing file", !job.request.overwrite && size == 0)
+        check("retry rejects incomplete output", job.report?.verdict == .failed(.incompleteOutput)
+              && job.report?.warnings.contains(where: { $0.contains("readme.txt") }) == true, job.state.label)
     }
 }

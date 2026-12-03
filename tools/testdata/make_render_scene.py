@@ -36,6 +36,10 @@ def generate(root):
   write(f'models/{extra}.json',{'material':f'materials/{extra}.json'})
   write(f'materials/{extra}.json',{'passes':[{'shader':'genericimage4','blending':'translucent','textures':[extra]}]})
   write(f'materials/{extra}.png',png(color))
+ # 带子目录 X-Ray 纹理的场景同时覆盖预览和导出。
+ write('materials/xray/alternate.png', png((255, 255, 0, 255)))
+ objects[1]['effects'] = [{'file': 'effects/xray/reveal.json',
+                          'passes': [{'textures': ['xray/alternate']}]}]
  write('models/wide.json',{'material':'materials/wide.json'})
  write('materials/wide.json',{'passes':[{'shader':'genericimage4','blending':'translucent','textures':['wide']}]})
  write('models/unknown-shader.json',{'material':'materials/unknown-shader.json'})

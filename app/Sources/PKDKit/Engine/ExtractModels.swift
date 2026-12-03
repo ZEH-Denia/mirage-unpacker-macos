@@ -100,6 +100,7 @@ public struct ExtractReport: Sendable {
         case crashed
         case missingDoneSentinel
         case emptyOutput
+        case incompleteOutput
         case unrecognizedInput
         case unsafePackageEntryPath
 
@@ -110,6 +111,7 @@ public struct ExtractReport: Sendable {
             case .crashed: return "repkg 异常退出（包可能已损坏）"
             case .missingDoneSentinel: return "解包未正常结束（未收到完成标记）"
             case .emptyOutput: return "未产出任何文件"
+            case .incompleteOutput: return "已跳过的输出文件不完整或无法校验"
             case .unrecognizedInput: return "无法识别的输入文件类型"
             case .unsafePackageEntryPath: return "包内路径越界，已阻止写入"
             }
@@ -210,6 +212,7 @@ public enum ExtractVerdict {
         public var outputFileCount: Int = 0
         public var wasCancelled: Bool = false
         public var missingEntries: [String] = []
+        public var hasUnverifiedSkippedEntries: Bool = false
         public var sawUnrecognizedExtension: Bool = false
 
         public init() {}
@@ -244,6 +247,10 @@ public enum ExtractVerdict {
         // 5. 没有 Done 哨兵 = 没跑完（exit 0 下最主要的失败识别手段）
         if !facts.sawDone {
             return .failed(.missingDoneSentinel)
+        }
+
+        if facts.hasUnverifiedSkippedEntries {
+            return .failed(.incompleteOutput)
         }
 
         // 6. 跑完了但一个文件都没有

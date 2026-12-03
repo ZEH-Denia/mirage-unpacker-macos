@@ -1,6 +1,6 @@
 import Foundation
 
-private func safePackageRelativeURL(_ path: String, in root: URL) -> URL? {
+func safePackageRelativeURL(_ path: String, in root: URL) -> URL? {
     guard !path.isEmpty, !path.contains("\0"),
           !path.hasPrefix("/"), !path.hasPrefix("\\") else { return nil }
 
@@ -28,8 +28,12 @@ public struct XRayLayer: Sendable, Equatable {
 
 public struct XRayLabelSummary: Sendable, Equatable {
     public var layers: [XRayLayer] = []
+    /// 转换后纹理在 materials/ 下的相对路径；包根纹理以 ./ 标记。
     public var cleanFiles: [String] = []
     public var xrayFiles: [String] = []
+    public var warnings: [String] = []
+    public internal(set) var missingTextureWarnings: [String] = []
+    var packageRootPaths: [String: String] = [:]
 
     public init(layers: [XRayLayer] = [], cleanFiles: [String] = [], xrayFiles: [String] = []) {
         self.layers = layers
@@ -139,14 +143,14 @@ public enum XRayLabeler {
 
         for layer in layers {
             if let base = layer.baseTexture, renamed.insert(base).inserted {
-                if let name = applySuffix(cleanSuffix, to: base, in: directory) {
+                if let name = labelTexture(base, suffix: cleanSuffix, in: directory, summary: &summary) {
                     summary.cleanFiles.append(name)
                 }
             }
 
             for texture in layer.xrayTextures where texture != layer.baseTexture {
                 guard renamed.insert(texture).inserted else { continue }
-                if let name = applySuffix(xraySuffix, to: texture, in: directory) {
+                if let name = labelTexture(texture, suffix: xraySuffix, in: directory, summary: &summary) {
                     summary.xrayFiles.append(name)
                 }
             }
@@ -155,41 +159,56 @@ public enum XRayLabeler {
         return summary
     }
 
-    /// 在 materials/ 下找到 `<纹理名>.<ext>`，改名为 `<纹理名><后缀>.<ext>`
-    private static func applySuffix(_ suffix: String, to texture: String, in directory: URL) -> String? {
-        let materials = directory.appendingPathComponent("materials", isDirectory: true)
+    private static func labelTexture(_ texture: String, suffix: String, in directory: URL,
+                                     summary: inout XRayLabelSummary) -> String? {
+        let path = texture.replacingOccurrences(of: "\\", with: "/")
+        let prefix = "materials/"
+        let isExplicitMaterial = path.hasPrefix(prefix)
+        if !isExplicitMaterial, let name = applySuffix(suffix, to: path, in: directory, warnings: &summary.warnings) {
+            let label = "./\(name)"
+            summary.packageRootPaths[label] = name
+            return label
+        }
+        let relative = isExplicitMaterial ? String(path.dropFirst(prefix.count)) : path
+        if let materials = safePackageRelativeURL("materials", in: directory),
+           let name = applySuffix(suffix, to: relative, in: materials, warnings: &summary.warnings) {
+            return name
+        }
+        summary.missingTextureWarnings.append("未找到 X-Ray 效果引用的转换纹理：\(texture)")
+        return nil
+    }
+
+    /// 在指定根目录下按精确路径查找，遇到同名项时保留原纹理供导出。
+    private static func applySuffix(_ suffix: String, to relative: String, in root: URL,
+                                    warnings: inout [String]) -> String? {
+        guard let base = safePackageRelativeURL(relative, in: root) else { return nil }
         let fileManager = FileManager.default
-        let baseName = (texture as NSString).lastPathComponent
-
-        // 纹理名可能带子目录（如 effects/xxx），优先按原样找，再退回 materials/ 下
-        var candidates: [URL] = []
-        if let relative = safePackageRelativeURL(texture, in: directory) {
-            candidates.append(relative)
-        }
-        if let fallback = safePackageRelativeURL(baseName, in: materials) {
-            candidates.append(fallback)
-        }
-
-        for candidate in candidates {
-            for ext in imageExtensions {
-                let source = candidate.appendingPathExtension(ext)
-                guard fileManager.fileExists(atPath: source.path) else { continue }
-
-                let targetPath = source.deletingPathExtension().path + suffix + "." + ext
-                let targetURL = URL(fileURLWithPath: targetPath)
-
-                if fileManager.fileExists(atPath: targetURL.path) {
-                    try? fileManager.removeItem(at: targetURL)
+        var alreadyLabeled: String?
+        for ext in imageExtensions {
+            let source = base.appendingPathExtension(ext)
+            let target = URL(fileURLWithPath: base.path + suffix + "." + ext)
+            let targetPath = "\(relative)\(suffix).\(ext)"
+            let sourceAttributes = try? fileManager.attributesOfItem(atPath: source.path)
+            let targetAttributes = try? fileManager.attributesOfItem(atPath: target.path)
+            guard sourceAttributes?[.type] as? FileAttributeType == .typeRegular else {
+                if alreadyLabeled == nil, targetAttributes?[.type] as? FileAttributeType == .typeRegular {
+                    alreadyLabeled = targetPath
                 }
-                do {
-                    try fileManager.moveItem(at: source, to: targetURL)
-                    return targetURL.lastPathComponent
-                } catch {
-                    continue
-                }
+                continue
+            }
+            let sourcePath = "\(relative).\(ext)"
+            if targetAttributes != nil {
+                warnings.append("无法重命名 \(sourcePath)：\(targetPath) 已存在")
+                return sourcePath
+            }
+            do {
+                try fileManager.moveItem(at: source, to: target)
+                return targetPath
+            } catch {
+                warnings.append("无法重命名 \(sourcePath)：\(error.localizedDescription)")
+                return sourcePath
             }
         }
-
-        return nil
+        return alreadyLabeled
     }
 }
