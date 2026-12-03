@@ -254,35 +254,6 @@ struct SidebarStatus: View {
 
 // MARK: - 键值行
 
-/// 元数据键值对，用对齐 + 分隔线表达层级，不再用卡片描边。
-struct KeyValueRow<Content: View>: View {
-    let label: String
-    var vertical: Bool
-    @ViewBuilder let content: () -> Content
-
-    init(_ label: String, vertical: Bool = false, @ViewBuilder content: @escaping () -> Content) {
-        self.label = label
-        self.vertical = vertical
-        self.content = content
-    }
-
-    var body: some View {
-        let layout = vertical
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
-            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: PKD.Space.s))
-
-        layout {
-            Text(label)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(minWidth: vertical ? nil : 88, alignment: .leading)
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.vertical, 2)
-    }
-}
-
 // MARK: - 状态标签
 
 /// 符号 + 文字，不单独依赖颜色表意（色觉障碍可用）。

@@ -27,7 +27,7 @@ private final class GalleryModel: ObservableObject {
             images = result
             selection = result.first?.id
         } catch is CancellationError { return }
-        catch { self.error = "无法读取导出结果：\(error.localizedDescription)" }
+        catch { self.error = "无法打开导出图片，请检查保存文件夹。" }
         isLoading = false
     }
 

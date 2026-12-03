@@ -1,38 +1,110 @@
 import SwiftUI
 
 extension View {
-    /// 内容层卡片：语义色填充 + 圆角，无描边、无投影、无模糊。
-    /// 层级靠对齐、留白和分隔线表达（HIG：相关项分组）。
     func pkdCard(padding: CGFloat = PKD.Space.m, radius: CGFloat = PKD.Radius.card) -> some View {
         self
             .padding(padding)
-            .background(
-                PKD.Palette.card,
-                in: RoundedRectangle(cornerRadius: radius, style: .continuous)
-            )
+            .background(PKD.Palette.card, in: RoundedRectangle(cornerRadius: radius))
     }
 
-    /// 全应用唯一一处自绘玻璃：悬浮在内容之上的任务条（对应 Music 的迷你播放条）。
-    ///
-    /// HIG 只允许 Liquid Glass 出现在控制层，且「仅用于最重要的功能元素」；
-    /// 侧栏、工具栏、检查器的玻璃由系统绘制，不在这里处理。
+    func pkdGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        modifier(PKDGlassSurface(shape: shape, interactive: interactive))
+    }
+
+    func pkdGlassGroup() -> some View {
+        modifier(PKDGlassGroup())
+    }
+
+    func pkdPillButton(prominent: Bool = false) -> some View {
+        modifier(PKDGlassButton(prominent: prominent))
+    }
+}
+
+private struct PKDGlassSurface<S: Shape>: ViewModifier {
+    @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
+    let shape: S
+    let interactive: Bool
+
     @ViewBuilder
-    func pkdFloatingBar(
-        radius: CGFloat = PKD.Radius.bar,
-        mode: AppearanceSettings.GlassMode,
-        reduceTransparency: Bool
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        if reduceTransparency || mode == .off {
-            self
+    func body(content: Content) -> some View {
+        let outline = shape.stroke(PKD.Palette.hairline, lineWidth: 1).allowsHitTesting(false)
+        if accessibility.reduceTransparency || appearance.effectiveGlassMode == .off {
+            content
                 .background(PKD.Palette.card, in: shape)
-                .overlay(shape.strokeBorder(PKD.Palette.hairline, lineWidth: 1))
-        } else if mode == .native, #available(macOS 26.0, *) {
-            self.glassEffect(.regular.interactive(), in: .rect(cornerRadius: radius))
+                .overlay(outline)
+        } else if appearance.effectiveGlassMode == .native, #available(macOS 26.0, *) {
+            let respondsToPointer = interactive && !appearance.reducesMotion(system: accessibility.reduceMotion)
+            content.glassEffect(.regular.interactive(respondsToPointer), in: shape)
         } else {
-            self
+            content
                 .background(.regularMaterial, in: shape)
-                .overlay(shape.strokeBorder(PKD.Palette.hairline, lineWidth: 1))
+                .overlay(outline)
         }
+    }
+}
+
+private struct PKDGlassGroup: ViewModifier {
+    @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if appearance.effectiveGlassMode == .native,
+           !accessibility.reduceTransparency,
+           #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 6) { content }
+        } else {
+            content
+        }
+    }
+}
+
+private struct PKDGlassButton: ViewModifier {
+    @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
+    let prominent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let button = content.buttonBorderShape(.capsule)
+        if appearance.effectiveGlassMode == .native,
+           !accessibility.reduceTransparency,
+           #available(macOS 26.0, *) {
+            if prominent {
+                button.buttonStyle(.glassProminent)
+            } else {
+                button.buttonStyle(.glass)
+            }
+        } else {
+            button.buttonStyle(PKDPillStyle(prominent: prominent))
+        }
+    }
+}
+
+struct PKDPillStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var colorScheme
+    let prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let dark = colorScheme == .dark
+        let ink = Color(red: 0.11, green: 0.15, blue: 0.17)
+        let fill = prominent ? (dark ? Color.white : ink) : PKD.Palette.card
+        let text = prominent ? (dark ? ink : Color.white) : Color.primary
+
+        configuration.label
+            .font(.callout.weight(prominent ? .semibold : .medium))
+            .foregroundStyle(text)
+            .padding(.horizontal, PKD.Control.hPadding)
+            .frame(minHeight: PKD.Control.height)
+            .background(fill, in: Capsule())
+            .overlay {
+                if !prominent {
+                    Capsule().strokeBorder(PKD.Palette.hairline, lineWidth: 1).allowsHitTesting(false)
+                }
+            }
+            .contentShape(Capsule())
+            .opacity(isEnabled ? (configuration.isPressed ? 0.78 : 1) : 0.44)
     }
 }

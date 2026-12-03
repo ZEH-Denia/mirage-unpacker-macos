@@ -14,7 +14,6 @@ struct WallpaperGridView: View {
             LibraryFilterBar()
             if model.filter == .recent {
                 HStack {
-                    Text("最近查看或导出的素材，按时间排列").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("清空最近使用") { model.clearRecent() }.controlSize(.small)
                 }.padding(.horizontal, PKD.Layout.pageInset).padding(.bottom, PKD.Space.xs)
@@ -37,39 +36,51 @@ struct WallpaperGridView: View {
     // MARK: - 页头
 
     private var header: some View {
-        HStack(alignment: .center, spacing: PKD.Space.l) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("素材库")
+        HStack(alignment: .center, spacing: PKD.Space.m) {
+            VStack(alignment: .leading, spacing: PKD.Space.xxs) {
+                Text(model.filter == .all ? "素材库" : model.filter.label)
                     .font(appearance.titleFont.weight(.bold))
+                    .accessibilityAddTraits(.isHeader)
 
-                HStack(spacing: PKD.Space.xs) {
-                    Text(subtitle)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                Text(subtitle)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
 
-                    if hiddenSelectionCount > 0 {
-                        Button("清除隐藏选择") {
-                            model.clearHiddenSelection()
-                        }
+                if hiddenSelectionCount > 0 {
+                    Button("清除隐藏选择") { model.clearHiddenSelection() }
+                        .buttonStyle(.link)
                         .font(.caption)
-                        .help("取消选择当前搜索结果中隐藏的素材")
-                    }
+                        .help("取消选择隐藏的素材")
                 }
             }
+            .layoutPriority(1)
 
-            Spacer(minLength: PKD.Space.m)
+            Spacer(minLength: 0)
 
-            searchField
-                .frame(maxWidth: PKD.Size.searchWidth)
+            HStack(spacing: PKD.Space.xs) {
+                searchField
+                    .frame(minWidth: 130, maxWidth: PKD.Size.searchWidth)
+
+                Button {
+                    model.chooseLocalPackages()
+                } label: {
+                    Label("打开壁纸包…", systemImage: "folder.badge.plus")
+                }
+                .pkdPillButton()
+                .controlSize(.large)
+                .fixedSize()
+                .help("打开壁纸包或文件夹（⌘O），也可拖入素材库")
+                .disabled(model.isImporting)
+            }
         }
         .padding(.horizontal, PKD.Layout.pageInset)
         .padding(.top, PKD.Space.l)
-        .padding(.bottom, PKD.Space.s)
+        .padding(.bottom, PKD.Space.m)
     }
 
     private var subtitle: String {
         var parts: [String] = []
-        if model.filter != .all { parts.append(model.filter.label) }
         parts.append("\(model.filteredItems.count) 项")
         if !model.searchText.isEmpty { parts.append("搜索「\(model.searchText)」") }
         if !model.selection.isEmpty { parts.append("已选 \(model.selection.count)") }
@@ -87,11 +98,11 @@ struct WallpaperGridView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-            TextField("搜索标题或 ID", text: $model.searchText)
+            TextField("搜索壁纸", text: $model.searchText)
                 .textFieldStyle(.plain)
                 .font(.callout)
                 // 只有 placeholder 时 VoiceOver 读不到稳定的控件名；补一个显式 label
-                .accessibilityLabel("搜索标题或 ID")
+                .accessibilityLabel("搜索壁纸")
 
             if !model.searchText.isEmpty {
                 Button {
@@ -101,16 +112,13 @@ struct WallpaperGridView: View {
                         .foregroundStyle(.tertiary)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
                 .help("清除搜索")
             }
         }
         .padding(.horizontal, PKD.Control.hPadding)
         .frame(height: PKD.Control.fieldHeight)
-        // 与筛选栏按钮同一套形状：圆角矩形而不是胶囊，半径略大一级
-        .background(
-            PKD.Palette.controlFill,
-            in: RoundedRectangle(cornerRadius: PKD.Control.fieldRadius, style: .continuous)
-        )
+        .pkdGlass(in: Capsule())
     }
 
     // MARK: - 网格
@@ -140,24 +148,20 @@ struct WallpaperGridView: View {
                         if item.id.hasPrefix("local-") {
                             Button("移出临时素材") { model.removeImported(item) }
                         }
-                        Button("解包此项") {
+                        Button(model.extractionActionTitle) {
                             model.selection = [item.id]
                             model.requestExtraction()
                         }
                         .disabled(!item.isExtractable)
 
                         if model.history.entry(for: item.id) != nil {
-                            Button("打开输出目录") {
+                            Button("打开保存文件夹") {
                                 model.openOutput(for: item)
                             }
                         }
 
                         Button("在 Finder 中显示") {
                             model.revealInFinder(item.pkgURL ?? item.folderURL)
-                        }
-
-                        Button("复制文件夹路径") {
-                            model.copyPath(item.folderURL)
                         }
                     }
                 }
@@ -216,6 +220,7 @@ struct WallpaperGridView: View {
 
     private var emptyDescription: String {
         if model.isScanning { return "正在读取素材库" }
+        if model.onlyXRay { return "没有符合当前条件的 X-Ray 壁纸。" }
         if model.searchText.isEmpty, model.filter == .favorites { return "在卡片右键菜单或详情中收藏素材，即可在这里找到。" }
         if model.searchText.isEmpty, model.filter == .recent { return "查看或导出素材后，会在这里按访问时间显示。" }
 
@@ -226,7 +231,7 @@ struct WallpaperGridView: View {
         if !conditions.isEmpty {
             return "当前条件：" + conditions.joined(separator: " · ")
         }
-        return "未找到场景壁纸，请检查素材库路径。"
+        return "没有找到壁纸，可以点「打开壁纸包…」导入。"
     }
 
     // MARK: - 交互
@@ -236,18 +241,19 @@ struct WallpaperGridView: View {
     /// 不用 `.onTapGesture(count: 2)`：那会给单击加 250ms 延迟。
     /// 修饰键直接读 `NSEvent.modifierFlags`，因为 SwiftUI 的点击手势拿不到。
     private func handleTap(_ item: WallpaperItem) {
-        let flags = NSEvent.modifierFlags
+        let currentEvent = NSApp.currentEvent
+        let flags = currentEvent?.modifierFlags ?? NSEvent.modifierFlags
         let isCommand = flags.contains(.command)
         let isShift = flags.contains(.shift)
         // 只在鼠标事件上读取 clickCount：键盘触发的选中（Space/Return）不是鼠标事件，
         // 在 keyDown 上取 clickCount 会抛 ObjC 异常，SwiftUI 吞掉后整段选中逻辑都不执行。
-        let currentEvent = NSApp.currentEvent
         let isMouseEvent = currentEvent?.type == .leftMouseDown || currentEvent?.type == .leftMouseUp
         let isDoubleClick = isMouseEvent && currentEvent?.clickCount == 2
 
         if isDoubleClick, item.isExtractable {
             model.markVisited(item)
             model.selection = [item.id]
+            model.selectionAnchor = item.id
             model.requestExtraction(for: [item])
             return
         }
@@ -268,19 +274,6 @@ struct WallpaperGridView: View {
         } else {
             model.selection = [item.id]
             model.selectionAnchor = item.id
-        }
-
-        model.markVisited(item)
-        revealDetail()
-    }
-
-    /// 选中后把详情露出来：宽窗开检查器，窄窗弹面板
-    private func revealDetail() {
-        model.inspectorTab = .detail
-        if model.compactDetailMode {
-            model.isDetailSheetPresented = true
-        } else if !model.isInspectorPresented {
-            model.setInspectorPresented(true)
         }
     }
 }

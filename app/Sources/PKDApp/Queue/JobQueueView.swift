@@ -111,7 +111,7 @@ struct JobRow: View {
 
                 Spacer()
 
-                Text(job.state.label)
+                Text(statusLabel)
                     .font(.caption)
                     .foregroundStyle(stateColor)
             }
@@ -122,8 +122,8 @@ struct JobRow: View {
                 summaryRow(report)
             }
 
-            if !job.warnings.isEmpty, !job.state.isRunning {
-                Text(job.warnings.prefix(2).joined(separator: " · "))
+            if let resultNote {
+                Text(resultNote)
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .lineLimit(2)
@@ -132,7 +132,7 @@ struct JobRow: View {
             if !job.xray.isEmpty {
                 StatusTag(
                     symbol: "eye",
-                    text: "X-Ray 已分离：\(job.xray.shortDescription ?? "")",
+                    text: "已分离 X-Ray 图片",
                     tint: .secondary
                 )
                 .lineLimit(1)
@@ -142,7 +142,7 @@ struct JobRow: View {
             if let export = job.exportedImages, !export.isEmpty {
                 StatusTag(
                     symbol: "photo.stack",
-                    text: "新增 \(export.files.count) 张 · 跳过 \(export.skippedFiles.count) 张：\(export.summary)",
+                    text: "新增 \(export.files.count) 张 · 跳过 \(export.skippedFiles.count) 张",
                     tint: .secondary
                 )
                 .lineLimit(1)
@@ -152,13 +152,9 @@ struct JobRow: View {
             HStack(spacing: PKD.Space.xs) {
                 if job.state.isRunning {
                     Button("取消") { model.queue.cancel(job.id) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .font(.caption)
                 } else if case .failed = job.state {
                     Button("重试") { model.queue.retry(job.id) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .font(.caption)
                 }
 
@@ -166,23 +162,17 @@ struct JobRow: View {
                     Button("查看图片") {
                         model.exportGallery = ExportGalleryRequest(title: job.item.title, directory: directory)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                     .font(.caption)
                     // 这里只做「在 Finder 中定位」，与详情页的「打开输出」区分开
                     Button("在 Finder 中显示") {
                         model.revealInFinder(directory)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
                     .font(.caption)
 
                     if job.imageExportDestination == nil, model.canExportSceneImages(for: job.item) {
                         Button(model.settings.sceneImageContent.actionTitle) {
                             model.requestExtraction(for: [job.item], imageOnly: true)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
                         .font(.caption)
                     }
                 }
@@ -193,6 +183,9 @@ struct JobRow: View {
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.capsule)
+            .controlSize(.small)
         }
         .padding(.vertical, PKD.Space.xxs)
         .accessibilityElement(children: .contain)
@@ -208,25 +201,6 @@ struct JobRow: View {
                     .progressViewStyle(.linear)
             }
 
-            HStack(spacing: PKD.Space.xxs) {
-                Text(job.progress.phaseText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if let total = job.progress.entriesTotal {
-                    Text("\(job.progress.entriesDone)/\(total)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                if let current = job.progress.currentEntry {
-                    Text("· \(current)")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-            }
         }
     }
 
@@ -248,6 +222,29 @@ struct JobRow: View {
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+
+    private var statusLabel: String {
+        switch job.state {
+        case .inspecting: return "准备中"
+        case .running: return job.imageExportDestination == nil ? "解包中" : "导出中"
+        case .partial: return "部分完成"
+        case .failed: return "失败"
+        default: return job.state.label
+        }
+    }
+
+    private var resultNote: String? {
+        switch job.state {
+        case .failed:
+            return job.imageExportDestination == nil ? "解包失败，可以重试。" : "无法导出图片，可以重试。"
+        case .partial:
+            return job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"
+        case .succeeded where !job.warnings.isEmpty:
+            return "已保存可用内容，部分效果或文件可能缺失。"
+        default:
+            return nil
+        }
     }
 
     private var statusIcon: some View {

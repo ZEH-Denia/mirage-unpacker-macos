@@ -45,7 +45,9 @@ final class AppModel: ObservableObject {
     struct ConfirmRequest: Identifiable {
         let id = UUID()
         let items: [WallpaperItem]
-        let imageOnly: Bool
+        let sceneImageContent: SceneImageContent?
+        var imageOnly: Bool { sceneImageContent != nil }
+        var actionTitle: String { sceneImageContent?.actionTitle ?? "完整解包" }
         let estimateBytes: Int64
         let availableBytes: Int64?
     }
@@ -111,8 +113,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 卡片和详情中显示的 X-Ray 读取状态。
-    @Published private(set) var xrayStatus: [String: XRayStatus] = [:]
+    @Published var onlyXRay = false {
+        didSet { filteredItemsCache = nil }
+    }
+
+    /// 卡片、详情和筛选共用预读结果。
+    @Published private(set) var xrayStatus: [String: XRayStatus] = [:] {
+        didSet {
+            if onlyXRay { filteredItemsCache = nil }
+        }
+    }
 
     private static let sortKey = "pkd.library.sort"
 
@@ -460,6 +470,7 @@ final class AppModel: ObservableObject {
         if let cached = filteredItemsCache { return cached }
 
         let result = items.filter { item in
+            if onlyXRay, !XRayFilter.hasXRay.matches(xrayState(for: item.id)) { return false }
             if !searchText.isEmpty {
                 let matches = item.title.localizedCaseInsensitiveContains(searchText)
                     || item.id.contains(searchText)
@@ -498,12 +509,16 @@ final class AppModel: ObservableObject {
     }
 
     var extractableSelection: [WallpaperItem] {
-        selectedItems.filter { $0.isExtractable }
+        if onlyXRay {
+            return filteredItems.filter { $0.isExtractable && selection.contains($0.id) }
+        }
+        return selectedItems.filter { $0.isExtractable }
     }
 
     var focusedItem: WallpaperItem? {
         guard selection.count == 1, let id = selection.first else { return nil }
-        return items.first { $0.id == id }
+        let candidates = onlyXRay ? filteredItems : items
+        return candidates.first { $0.id == id }
     }
 
     var totalPkgSize: String {
@@ -609,8 +624,18 @@ final class AppModel: ObservableObject {
 
     /// 用户主动切换检查器：清掉自动折叠标记，避免放大时被「恢复」覆盖
     func toggleInspector() {
-        autoCollapsedInspector = false
-        isInspectorPresented.toggle()
+        if compactDetailMode {
+            if isDetailSheetPresented {
+                isDetailSheetPresented = false
+            } else if let item = focusedItem {
+                markVisited(item)
+                isDetailSheetPresented = true
+            }
+            return
+        }
+
+        if !isInspectorPresented, let item = focusedItem { markVisited(item) }
+        setInspectorPresented(!isInspectorPresented)
     }
 
     func setInspectorPresented(_ value: Bool) {
@@ -725,8 +750,12 @@ final class AppModel: ObservableObject {
 
     // MARK: - 解包
 
-    func requestExtraction() {
-        requestExtraction(for: extractableSelection)
+    var extractionActionTitle: String {
+        settings.exportImagesOnly ? settings.sceneImageContent.actionTitle : "完整解包"
+    }
+
+    func requestExtraction(imageOnly: Bool? = nil, sceneImageContent: SceneImageContent? = nil) {
+        requestExtraction(for: extractableSelection, imageOnly: imageOnly, sceneImageContent: sceneImageContent)
     }
 
     func canExportSceneImages(for item: WallpaperItem) -> Bool {
@@ -736,11 +765,14 @@ final class AppModel: ObservableObject {
     }
 
     /// 指定目标解包（详情页底栏用它解包当前单个，不必先改选区）
-    func requestExtraction(for items: [WallpaperItem], imageOnly override: Bool? = nil) {
+    func requestExtraction(for items: [WallpaperItem],
+                           imageOnly override: Bool? = nil,
+                           sceneImageContent: SceneImageContent? = nil) {
         guard isReady else { return }
         let targets = items.filter(\.isExtractable)
         guard !targets.isEmpty else { return }
         let imageOnly = override ?? settings.exportImagesOnly
+        let imageContent = imageOnly ? (sceneImageContent ?? settings.sceneImageContent) : nil
 
         let estimate = targets.reduce(Int64(0)) {
             $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: imageOnly || settings.convertTextures)
@@ -749,7 +781,7 @@ final class AppModel: ObservableObject {
         if settings.confirmBeforeStart {
             pendingConfirm = ConfirmRequest(
                 items: targets,
-                imageOnly: imageOnly,
+                sceneImageContent: imageContent,
                 estimateBytes: estimate,
                 availableBytes: DiskSpace.availableBytes(
                     at: imageOnly
@@ -758,11 +790,13 @@ final class AppModel: ObservableObject {
                 )
             )
         } else {
-            performExtraction(targets, imageOnly: imageOnly)
+            performExtraction(targets, imageOnly: imageOnly, sceneImageContent: imageContent)
         }
     }
 
-    func performExtraction(_ targets: [WallpaperItem], imageOnly override: Bool? = nil) {
+    func performExtraction(_ targets: [WallpaperItem],
+                           imageOnly override: Bool? = nil,
+                           sceneImageContent: SceneImageContent? = nil) {
         guard isReady else { return }
         let imageOnly = override ?? settings.exportImagesOnly
         let root = imageOnly ? settings.imageExportRoot : settings.outputRoot
@@ -770,17 +804,18 @@ final class AppModel: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         } catch {
-            alertMessage = "无法创建输出目录：\(error.localizedDescription)"
+            alertMessage = "无法保存。请在设置里选择一个可写入的保存文件夹。"
             return
         }
 
         let created = queue.enqueue(
             items: targets,
             settings: settings,
-            imageExportDestination: imageOnly ? settings.imageExportRoot : nil
+            imageExportDestination: imageOnly ? settings.imageExportRoot : nil,
+            sceneImageContent: sceneImageContent
         )
         if created.isEmpty {
-            alertMessage = "所选项目都无法解包（缺少 pkg 或类型为视频）"
+            alertMessage = "所选壁纸无法导出，请选择其他壁纸。"
         }
         // 刻意不切换页签：解包时保持当前视图，只在「队列」上显示角标
     }
@@ -864,6 +899,11 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - 辅助
+
+    func openDiagnosticLogs() {
+        log.flushFiles()
+        NSWorkspace.shared.open(log.logDirectory)
+    }
 
     func revealInFinder(_ url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
@@ -963,11 +1003,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func copyPath(_ url: URL) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(url.path, forType: .string)
-    }
-
     // MARK: - 存储清理
 
     var selectedStorageItems: [StorageItem] {
@@ -1051,7 +1086,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 生成清理计划并展示确认面板（面板列出完整路径、数量与总大小）。
+    /// 生成清理计划并展示待清理的文件夹、数量和总大小。
     func requestTrashSelection() {
         let items = selectedStorageItems
         guard !items.isEmpty else { return }
@@ -1065,10 +1100,7 @@ final class AppModel: ObservableObject {
 
         guard !plan.items.isEmpty else {
             pendingStoragePlan = nil
-            let reasons = plan.rejections.prefix(3)
-                .map { "\($0.path)：\($0.reason)" }
-                .joined(separator: "\n")
-            storageResultMessage = "所选目录的状态已变化，未生成清理计划。\n" + reasons
+            storageResultMessage = "所选文件夹已变化或无法安全清理。请刷新后再试。"
             refreshStorage()
             return
         }
@@ -1096,10 +1128,7 @@ final class AppModel: ObservableObject {
                             note: "mode=\(plan.mode.rawValue)" + (plan.rejections.isEmpty ? "" : " rejected=\(plan.rejections.count)"))
         guard !plan.items.isEmpty else {
             pendingStoragePlan = nil
-            let reasons = plan.rejections.prefix(3)
-                .map { "\($0.path)：\($0.reason)" }
-                .joined(separator: "\n")
-            storageResultMessage = "未生成清理计划。\n" + reasons
+            storageResultMessage = "这个文件夹已变化或无法安全清理。请刷新后再试。"
             refreshStorage()
             return
         }
@@ -1161,8 +1190,7 @@ final class AppModel: ObservableObject {
             lines.append("跳过 \(outcome.skipped.count) 项（确认前后状态变化或已不存在）")
         }
         if !outcome.failed.isEmpty {
-            lines.append("失败 \(outcome.failed.count) 项：")
-            lines.append(contentsOf: outcome.failed.prefix(3).map { "· \($0.path)：\($0.reason)" })
+            lines.append("有 \(outcome.failed.count) 项未能移入废纸篓，可以刷新后再试。")
         }
         storageResultMessage = lines.joined(separator: "\n")
     }

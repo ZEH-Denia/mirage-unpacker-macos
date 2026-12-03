@@ -51,13 +51,7 @@ struct FirstRunGuide: View {
     private var accessDetails: some View {
         VStack(alignment: .leading, spacing: PKD.Space.m) {
             accessRow("素材目录与壁纸包", icon: "folder") {
-                Text("PKD 读取素材目录和你导入的壁纸包，包括项目文件 `project.json`、项目指定的预览图和 `.pkg`。解包时会读取场景描述、贴图、模型及包内音视频。")
-                Text("项目指定的预览可以在其他目录。遇到符号链接时，PKD 会访问链接指向的位置。")
-                Text(model.firstRunChoices.libraryRoot.path)
-                    .font(.caption.monospaced())
-                    .lineLimit(2)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
+                Text("PKD 会读取你选择的壁纸和预览图。有些壁纸会引用其他文件，PKD 也会读取这些文件。")
             }
             Divider()
             accessRow("导出目录与临时文件", icon: "photo.on.rectangle") {
@@ -92,7 +86,7 @@ struct FirstRunGuide: View {
                 Text("仅导出图片").tag(true)
             }
             .pickerStyle(.segmented)
-            Text(model.firstRunChoices.exportImagesOnly ? "将所选图片保存到图片目录。" : "保留贴图、模型及其他包内文件。")
+            Text(model.firstRunChoices.exportImagesOnly ? "将所选图片保存到图片目录。" : "保存壁纸的所有文件。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -102,7 +96,7 @@ struct FirstRunGuide: View {
                 }
             }
             .pickerStyle(.segmented)
-            Text("用于「仅导出图片」模式和场景导出按钮。整图采用静态拼接。")
+            Text("用于「仅导出图片」模式和场景导出按钮。整图是静态图片。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -122,8 +116,8 @@ struct FirstRunGuide: View {
         HStack(spacing: PKD.Space.m) {
             VStack(alignment: .leading, spacing: PKD.Space.xxs) {
                 Text(title).font(.headline)
-                Text(choice.wrappedValue.path)
-                    .font(.caption.monospaced())
+                Text(FileManager.default.displayName(atPath: choice.wrappedValue.path))
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
