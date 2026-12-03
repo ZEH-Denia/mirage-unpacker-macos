@@ -7,7 +7,12 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        SettingsForm(settings: model.settings, model: model)
+        if model.isReady {
+            SettingsForm(settings: model.settings, model: model)
+        } else {
+            Text("请先在主窗口完成首次设置。")
+                .padding(PKD.Space.xl)
+        }
     }
 }
 
@@ -46,30 +51,30 @@ private struct SettingsForm: View {
                 }
                 .pickerStyle(.segmented)
 
-                if settings.exportImagesOnly {
-                    Picker("重复图片", selection: $settings.imageConflictPolicy) {
-                        ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
-                            Text(policy.title).tag(policy)
-                        }
+                Picker("场景导出内容", selection: $settings.sceneImageContent) {
+                    ForEach(SceneImageContent.allCases, id: \.self) { content in
+                        Text(content.title).tag(content)
                     }
-                    Text("此规则应用于本批全部图片；完整解包使用下方的覆盖选项。")
-                        .font(.caption).foregroundStyle(.secondary)
-                    pathRow("图片目录", path: settings.imageExportRoot.path) {
-                        Button("选择…") { chooseImageRoot() }
-                        Button("打开") {
-                            try? FileManager.default.createDirectory(
-                                at: settings.imageExportRoot,
-                                withIntermediateDirectories: true
-                            )
-                            NSWorkspace.shared.open(settings.imageExportRoot)
-                        }
-                    }
+                }
+                .pickerStyle(.segmented)
+                Text("场景图片导出按钮和「仅导出图片」模式使用此设置。整图为静态画面。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
-                    Text("解包到临时目录，只把「正常层」和「X-Ray 层」复制出来，然后清理临时文件。"
-                         + "每张壁纸一个子文件夹（<标题>_<workshopID>），里面是 正常.jpg / X-Ray.jpg；"
-                         + "没有 X-Ray 的壁纸导出全部图片。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                Picker("重复图片", selection: $settings.imageConflictPolicy) {
+                    ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
+                        Text(policy.title).tag(policy)
+                    }
+                }
+                pathRow("图片目录", path: settings.imageExportRoot.path) {
+                    Button("选择…") { chooseImageRoot() }
+                    Button("打开") {
+                        try? FileManager.default.createDirectory(
+                            at: settings.imageExportRoot,
+                            withIntermediateDirectories: true
+                        )
+                        NSWorkspace.shared.open(settings.imageExportRoot)
+                    }
                 }
             }
 

@@ -86,7 +86,7 @@ struct ExportGallery: View {
                         preview
                         if let selected = gallery.selected {
                             Text(selected.detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            if selected.role == "实验性场景预览" {
+                            if selected.isScenePreview {
                                 Text("默认静态姿态；可能未包含其他图层、时钟及动态效果。")
                                     .font(.caption).foregroundStyle(.secondary)
                             }

@@ -7,7 +7,7 @@ extension AppModel {
     func runLibraryDevelopmentScenarioIfRequested() -> Bool {
         guard let root = DevelopmentEnvironment.root,
               let scenario = ProcessInfo.processInfo.environment["PKD_DEVELOPMENT_SCENARIO"],
-              ["library-seed", "library-verify", "library-inspect"].contains(scenario) else { return false }
+              ["library-seed", "library-verify", "library-inspect", "library-export-refresh"].contains(scenario) else { return false }
         Task {
             var checks: [String] = []
             var failure: String?
@@ -17,7 +17,9 @@ extension AppModel {
                       let second = items.first(where: { $0.id == "800001" }) else {
                     throw validationError("缺少占位素材")
                 }
-                if scenario == "library-inspect" {
+                if scenario == "library-export-refresh" {
+                    failure = try await verifyExportAndRefresh(root: root, first: first, checks: &checks)
+                } else if scenario == "library-inspect" {
                     let source = root.appendingPathComponent("Incoming/ValidationPlaceholder")
                     guard FileManager.default.fileExists(atPath: source.appendingPathComponent("scene.pkg").path) else {
                         throw validationError("请先运行 library-verify 生成交互占位包")
@@ -88,6 +90,59 @@ extension AppModel {
             } catch { NSLog("占位素材验收报告写入失败：%@", error.localizedDescription) }
         }
         return true
+    }
+
+    private func verifyExportAndRefresh(root: URL, first: WallpaperItem, checks: inout [String]) async throws -> String? {
+        var failures: [String] = []
+        func check(_ passed: Bool, _ label: String) {
+            if passed { checks.append(label) }
+            else { failures.append(label) }
+        }
+
+        let legacyFolder = root.appendingPathComponent("Images/EmptyFromPreviousVersion")
+        try FileManager.default.createDirectory(at: legacyFolder, withIntermediateDirectories: true)
+        try Data().write(to: legacyFolder.appendingPathComponent(".pkd-output-marker"))
+        history.record(id: first.id, outputPath: legacyFolder, verdict: "部分成功", fileCount: 5)
+        check(history.validatedEntry(for: first.id) == nil, "旧版空导出移除已解包标记")
+
+        let empty = LibraryScanner().makeItem(folder: root.appendingPathComponent("Incoming/EmptyImageExport"))
+        settings.imageConflictPolicy = .skip
+        performExtraction([empty, first])
+        try await waitForLibrary { self.queue.activeCount == 0 }
+        guard let emptyResult = queue.jobs.first?.exportedImages, emptyResult.isEmpty,
+              let imageResult = queue.jobs.last?.exportedImages, !imageResult.files.isEmpty else {
+            throw validationError("缺少预期的测试导出结果")
+        }
+        check(history.entry(for: empty.id) == nil, "无图片导出不标记为已解包")
+        check(queue.jobs.first?.resultDirectory == nil, "无图片的队列任务不提供结果入口")
+        check(!FileManager.default.fileExists(atPath: emptyResult.directory.path), "无可导出的图片时不创建空目录")
+        check(ownershipStore.ownedRecord(forCanonicalPath: StorageScanner.canonicalPath(emptyResult.directory)) == nil,
+              "无图片导出不登记产物归属")
+        check(history.entry(for: first.id)?.fileCount == imageResult.files.count, "历史仅统计真正导出的图片")
+        check(ownershipStore.ownedRecord(forCanonicalPath: StorageScanner.canonicalPath(imageResult.directory)) != nil,
+              "有图片的导出仍登记产物归属")
+        performExtraction([first])
+        try await waitForLibrary { self.queue.activeCount == 0 }
+        guard let skipped = queue.jobs.last?.exportedImages, skipped.files.isEmpty, !skipped.skippedFiles.isEmpty else {
+            throw validationError("跳过模式没有保留预期的已有图片")
+        }
+        check(history.entry(for: first.id)?.fileCount == skipped.skippedFiles.count, "全部跳过仍可查看已有图片")
+        check(queue.jobs.last?.resultDirectory == skipped.directory, "全部跳过的队列任务仍可打开结果")
+
+        try await waitForLibrary { self.xrayState(for: first.id) == .loaded(false) }
+        guard let package = first.pkgURL, let replacement = items.first(where: { $0.id == "800011" })?.pkgURL else {
+            throw validationError("缺少刷新测试包")
+        }
+        try Data(contentsOf: replacement).write(to: package, options: .atomic)
+        refresh()
+        try await waitForLibrary {
+            guard !self.isScanning, let info = self.infoCache[package.path] else { return false }
+            return !info.entries.isEmpty && self.xrayState(for: first.id) != .scanning
+        }
+        check(xrayState(for: first.id) == .loaded(true), "原路径替换素材后刷新 X-Ray 状态")
+        check(infoCache[package.path]?.entries.contains { $0.path.contains("materials/xray/") } == true,
+              "刷新后详情使用替换后的包条目")
+        return failures.isEmpty ? nil : failures.joined(separator: "；")
     }
 
     private func waitForLibrary(_ ready: () -> Bool) async throws {

@@ -15,6 +15,7 @@ public final class JobQueue: ObservableObject {
     }
 
     public var engineURL: URL?
+    public var onStarted: ((ExtractJob) -> Void)?
     public var onFinished: ((ExtractJob) -> Void)?
     /// Overridable only for isolated tests; production uses the user's temp dir.
     public var temporaryBase: URL?
@@ -24,7 +25,7 @@ public final class JobQueue: ObservableObject {
     public let instanceID = UUID()
     private var temporaryLeases: [UUID: TemporaryOutputs.Lease] = [:]
     private var ticker: Timer?
-    private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded, failed(String) }
+    private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded(originalImage: URL?), failed(String) }
     private var previewTasks: [UUID: Task<PreviewResult, Never>] = [:]
 
     public init(engineURL: URL?, log: LogSink, temporaryBase: URL? = nil) {
@@ -46,40 +47,17 @@ public final class JobQueue: ObservableObject {
         var created: [ExtractJob] = []
 
         for item in items where item.isExtractable {
-            guard var request = settings.makeRequest(for: item) else { continue }
+            guard let request = settings.makeRequest(for: item) else { continue }
+            let job = ExtractJob(item: item, request: request)
 
             if let destination = imageExportDestination {
-                // 仅导出图片：解包到 PKD-temp 下的带 owner 锁的临时目录。
-                // 锁在进程存活期间持有；SIGKILL 后由内核释放，启动 janitor 只清理
-                // 陈旧且无锁的目录（详见 TemporaryOutputs）。
-                let lease = TemporaryOutputs.makeLease(
-                    root: temporaryRoot,
-                    jobID: UUID(),
-                    instanceID: instanceID
-                )
-                if let lease {
-                    request.outputDirectory = lease.directory
-                } else {
-                    // 隔离根创建失败时保留旧的兜底路径；该目录没有 owner 标记，
-                    // janitor 不会扫描/删除它。
-                    let fallback = temporaryRoot
-                        .appendingPathComponent("PKD-extract-\(UUID().uuidString)", isDirectory: true)
-                    try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
-                    request.outputDirectory = fallback
-                }
-
-                let job = ExtractJob(item: item, request: request)
-                job.temporaryOutput = request.outputDirectory
                 job.imageExportDestination = destination
                 job.imageConflictPolicy = settings.imageConflictPolicy
-                if let lease { temporaryLeases[job.id] = lease }
-                jobs.append(job)
-                created.append(job)
-            } else {
-                let job = ExtractJob(item: item, request: request)
-                jobs.append(job)
-                created.append(job)
+                job.sceneImageContent = settings.sceneImageContent
+                prepareTemporaryOutput(for: job)
             }
+            jobs.append(job)
+            created.append(job)
         }
 
         pump()
@@ -92,11 +70,7 @@ public final class JobQueue: ObservableObject {
         if job.state == .queued {
             job.state = .cancelled
             job.endedAt = Date()
-            if let lease = temporaryLeases.removeValue(forKey: jobID) {
-                lease.release()
-            } else if let temp = job.temporaryOutput {
-                try? FileManager.default.removeItem(at: temp)
-            }
+            temporaryLeases.removeValue(forKey: jobID)?.release()
             pump()
             return
         }
@@ -115,13 +89,26 @@ public final class JobQueue: ObservableObject {
     }
 
     public func retry(_ jobID: UUID) {
-        guard let job = jobs.first(where: { $0.id == jobID }) else { return }
-        job.state = .queued
+        guard let job = jobs.first(where: { $0.id == jobID }), job.state.isTerminal else { return }
         job.progress = ExtractProgress()
+        job.progressBox.update(job.progress)
         job.report = nil
         job.warnings = []
+        job.xray = XRayLabelSummary()
+        job.exportedImages = nil
         job.endedAt = nil
+        if job.imageExportDestination != nil { prepareTemporaryOutput(for: job) }
+        job.state = .queued
         pump()
+    }
+
+    private func prepareTemporaryOutput(for job: ExtractJob) {
+        job.temporaryOutput = nil
+        // 每次尝试都分配新目录。启动清理只处理带归属标记且可获取锁的目录。
+        guard let lease = TemporaryOutputs.makeLease(root: temporaryRoot, jobID: UUID(), instanceID: instanceID) else { return }
+        temporaryLeases[job.id] = lease
+        job.temporaryOutput = lease.directory
+        job.request.outputDirectory = lease.directory
     }
 
     public func retryAllFailed() {
@@ -151,11 +138,13 @@ public final class JobQueue: ObservableObject {
         activeCount += 1
         job.state = .inspecting
         job.startedAt = Date()
+        onStarted?(job)
         startTicker()
 
         Task { [weak self] in
             guard let self else { return }
             await self.execute(job)
+            self.onFinished?(job)
             self.activeCount -= 1
             self.stopTickerIfIdle()
             self.pump()
@@ -164,13 +153,21 @@ public final class JobQueue: ObservableObject {
 
     private func execute(_ job: ExtractJob) async {
         defer {
-            if let lease = temporaryLeases.removeValue(forKey: job.id) {
-                lease.release()
-            } else if let temp = job.temporaryOutput {
-                try? FileManager.default.removeItem(at: temp)
-            }
+            temporaryLeases.removeValue(forKey: job.id)?.release()
+            job.session = nil
+            log.close(jobID: job.id)
         }
 
+        guard job.state != .cancelling else {
+            finishCancellation(job, message: "启动解包前已取消")
+            return
+        }
+        guard job.imageExportDestination == nil || temporaryLeases[job.id] != nil else {
+            job.state = .failed("无法创建受保护的临时解包目录")
+            job.endedAt = Date()
+            log.append(jobID: job.id, text: job.state.label, kind: .stderr)
+            return
+        }
         guard let engineURL else {
             job.state = .failed("未找到 repkg 引擎")
             job.endedAt = Date()
@@ -223,14 +220,20 @@ public final class JobQueue: ObservableObject {
                 logSink.append(jobID: jobID, text: "读取包信息失败：\(error.message)", kind: .warning)
             }
         }
-        let needsSceneCheck = job.imageExportDestination != nil && (expected.map {
+        let imageExport = job.imageExportDestination != nil
+        let mayContainScene = expected.map {
             let assessment = ExportAssessment(info: $0)
             return assessment.hasSceneDescription || [.model, .layered].contains(assessment.kind)
-        } ?? true)
+        } ?? true
+        let needsSceneCheck = imageExport && job.sceneImageContent != .parts &&
+            (job.sceneImageContent == .complete || mayContainScene)
         var extractionRequest = job.request
-        if needsSceneCheck {
+        if imageExport { extractionRequest.copyProjectFiles = false }
+        if needsSceneCheck || (imageExport && job.sceneImageContent == .parts) {
             extractionRequest.flatten = false
             extractionRequest.convertTextures = true
+        }
+        if needsSceneCheck {
             logSink.append(jobID: jobID, text: "将检查场景引用，按图层结构决定是否生成静态预览", kind: .marker)
         }
 
@@ -273,6 +276,8 @@ public final class JobQueue: ObservableObject {
             job.progress = box.latest
             job.warnings.append(contentsOf: report.warnings)
             var previewIncomplete = false
+            var sceneImage: URL?
+            var sceneImageFailure: String?
             var xrayWarnings: [String] = []
 
             if report.verdict.isSuccess, needsSceneCheck {
@@ -280,8 +285,8 @@ public final class JobQueue: ObservableObject {
                 let workDirectory = job.request.outputDirectory
                 let task = Task.detached(priority: .userInitiated) { () -> PreviewResult in
                     do {
-                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory)
-                        return outcome.rendered ? .rendered(outcome.report) : .notNeeded
+                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory, flattenSingleLayerAlpha: true)
+                        return outcome.rendered ? .rendered(outcome.report) : .notNeeded(originalImage: outcome.originalImage)
                     } catch {
                         return .failed(error.localizedDescription)
                     }
@@ -296,9 +301,16 @@ public final class JobQueue: ObservableObject {
                 let warning: String?
                 switch result {
                 case .rendered(let report):
+                    sceneImage = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
                     warning = "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
-                case .notNeeded: warning = nil
-                case .failed(let error): warning = "实验性场景预览未完成：\(error)；已保留可导出的素材"
+                case .notNeeded(let originalImage):
+                    if job.sceneImageContent == .complete { sceneImage = originalImage }
+                    warning = nil
+                case .failed(let error):
+                    sceneImageFailure = "无法生成场景整图：\(error)"
+                    warning = job.sceneImageContent == .complete
+                        ? sceneImageFailure
+                        : "实验性场景预览未完成：\(error)；已保留可导出的素材"
                 }
                 if let warning {
                     previewIncomplete = true
@@ -308,7 +320,7 @@ public final class JobQueue: ObservableObject {
             }
 
             // 渲染使用场景 JSON 中的原始纹理文件名，完成后再分离和重命名 X-Ray 图片。
-            if report.verdict.isSuccess {
+            if report.verdict.isSuccess, job.sceneImageContent != .complete {
                 let layers = XRayAnalyzer.analyze(outputDirectory: job.request.outputDirectory)
                 let summary = XRayLabeler.label(layers, in: job.request.outputDirectory)
                 job.xray = summary
@@ -331,23 +343,35 @@ public final class JobQueue: ObservableObject {
                 }
             }
 
-            if report.verdict.isSuccess, let destination = job.imageExportDestination {
-                let folderName = OutputLayout.folderName(for: job.item)
+            var completeExportFailure: String?
+            if report.verdict.isSuccess, let directory = job.imageExportDirectory {
+                let folderName = directory.lastPathComponent
                 let result = ImageExporter.export(
                     from: job.request.outputDirectory,
-                    to: destination,
+                    to: directory.deletingLastPathComponent(),
                     folderName: folderName,
                     xray: job.xray,
-                    conflictPolicy: job.imageConflictPolicy
+                    conflictPolicy: job.imageConflictPolicy,
+                    sceneImageContent: job.sceneImageContent,
+                    sceneImage: sceneImage,
+                    sceneImageTitle: job.item.title
                 )
                 job.exportedImages = result
 
                 if result.isEmpty {
-                    let warning = result.failures.isEmpty
-                        ? "未找到可导出的图片"
-                        : "图片导出失败：\(result.failures.joined(separator: "；"))"
-                    job.warnings.append(warning)
-                    logSink.append(jobID: jobID, text: "警告：\(warning)", kind: .warning)
+                    let warning: String
+                    if !result.failures.isEmpty {
+                        warning = "图片导出失败：\(result.failures.joined(separator: "；"))"
+                    } else if job.sceneImageContent == .complete {
+                        warning = sceneImageFailure ?? "未找到可导出的场景整图"
+                    } else {
+                        warning = "未找到可导出的图片"
+                    }
+                    if job.sceneImageContent == .complete { completeExportFailure = warning }
+                    if !job.warnings.contains(warning) {
+                        job.warnings.append(warning)
+                        logSink.append(jobID: jobID, text: "警告：\(warning)", kind: .warning)
+                    }
                 } else {
                     logSink.append(
                         jobID: jobID,
@@ -363,8 +387,15 @@ public final class JobQueue: ObservableObject {
             }
 
             switch report.verdict {
-            case .success:
-                if previewIncomplete || !xrayWarnings.isEmpty {
+            case .success, .partialSuccess:
+                if let completeExportFailure {
+                    job.state = .failed(completeExportFailure)
+                } else if case .partialSuccess = report.verdict {
+                    job.state = .partial(warningCount: max(
+                        report.warnings.count + report.missingEntries.count,
+                        job.warnings.count
+                    ))
+                } else if previewIncomplete || !xrayWarnings.isEmpty {
                     job.state = .partial(warningCount: max(1, job.warnings.count))
                 } else if job.imageExportDestination != nil && (job.exportedImages?.isEmpty ?? true) {
                     job.state = .partial(warningCount: max(1, job.warnings.count))
@@ -375,11 +406,6 @@ public final class JobQueue: ObservableObject {
                 } else {
                     job.state = .succeeded
                 }
-            case .partialSuccess:
-                job.state = .partial(warningCount: max(
-                    report.warnings.count + report.missingEntries.count,
-                    job.warnings.count
-                ))
             case .cancelled:
                 job.state = .cancelled
             case .failed:
@@ -389,11 +415,9 @@ public final class JobQueue: ObservableObject {
             job.endedAt = Date()
             logSink.append(
                 jobID: jobID,
-                text: "结束：\(job.state.label) · 产物 \(report.outputFileCount) 个文件 · \(job.durationText)",
+                text: "结束：\(job.state.label) · 解包文件 \(report.outputFileCount) 个 · \(job.durationText)",
                 kind: report.verdict.isSuccess ? .marker : .stderr
             )
-            logSink.close(jobID: jobID)
-            onFinished?(job)
             return
         }
     }
@@ -403,8 +427,6 @@ public final class JobQueue: ObservableObject {
         job.report = nil
         job.endedAt = Date()
         log.append(jobID: job.id, text: message, kind: .marker)
-        log.close(jobID: job.id)
-        onFinished?(job)
     }
 
     nonisolated private static func describe(_ event: RepkgEvent) -> String {

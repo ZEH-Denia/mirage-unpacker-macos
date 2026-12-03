@@ -114,7 +114,9 @@ struct DetailInspector: View {
     }
 
     private func actions(_ item: WallpaperItem) -> some View {
-        VStack(spacing: PKD.Space.xs) {
+        let scene = model.canExportSceneImages(for: item)
+        let imageOnly = model.settings.exportImagesOnly
+        return VStack(spacing: PKD.Space.xs) {
             Button {
                 model.toggleFavorite(item)
             } label: {
@@ -124,8 +126,8 @@ struct DetailInspector: View {
                 model.requestExtraction(for: [item])
             } label: {
                 Label(
-                    model.settings.exportImagesOnly ? "导出此壁纸图片" : "解包此壁纸",
-                    systemImage: model.settings.exportImagesOnly
+                    imageOnly ? (scene ? model.settings.sceneImageContent.actionTitle : "导出此壁纸图片") : "解包此壁纸",
+                    systemImage: imageOnly
                         ? "photo.on.rectangle.angled"
                         : "shippingbox.and.arrow.backward"
                 )
@@ -135,6 +137,17 @@ struct DetailInspector: View {
             .controlSize(.regular)
             .frame(height: 30)
             .disabled(!item.isExtractable)
+
+            if scene, !imageOnly {
+                Button {
+                    model.requestExtraction(for: [item], imageOnly: true)
+                } label: {
+                    Label(model.settings.sceneImageContent.actionTitle, systemImage: "photo.on.rectangle.angled")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+            }
 
             HStack(spacing: PKD.Space.xs) {
                 if model.history.entry(for: item.id) != nil {
@@ -174,7 +187,8 @@ struct DetailInspector: View {
                 let root = model.settings.exportImagesOnly
                     ? model.settings.imageExportRoot
                     : model.settings.outputRoot
-                Text(OutputLayout.outputDirectory(for: item, root: root).path)
+                let content = model.settings.exportImagesOnly ? model.settings.sceneImageContent : .both
+                Text(OutputLayout.outputDirectory(for: item, root: root, sceneImages: content).path)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)

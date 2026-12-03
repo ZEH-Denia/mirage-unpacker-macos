@@ -45,9 +45,18 @@ final class AppModel: ObservableObject {
     struct ConfirmRequest: Identifiable {
         let id = UUID()
         let items: [WallpaperItem]
+        let imageOnly: Bool
         let estimateBytes: Int64
         let availableBytes: Int64?
     }
+
+    enum FirstRunStep {
+        case fileAccess, setup, ready
+    }
+
+    @Published private(set) var firstRunStep: FirstRunStep
+    @Published var firstRunChoices: SettingsStore.FirstRunChoices
+    var isReady: Bool { firstRunStep == .ready }
 
     // MARK: - 状态
 
@@ -89,7 +98,7 @@ final class AppModel: ObservableObject {
     @Published var isImporting = false
     @Published var isDropTargeted = false
     private var importedItems: [WallpaperItem] = []
-    let collections = LibraryCollections(fileURL: DevelopmentEnvironment.root?.appendingPathComponent("History/collections.json"))
+    private(set) lazy var collections = LibraryCollections(fileURL: historyBase.appendingPathComponent("collections.json"))
 
     // MARK: 素材库查询
 
@@ -122,13 +131,21 @@ final class AppModel: ObservableObject {
     @Published var storageResultMessage: String?
 
     let settings: SettingsStore
-    let history: HistoryStore
-    let log: LogSink
-    let queue: JobQueue
+    private let supportBase: URL
+    private var historyBase: URL {
+        DevelopmentEnvironment.root?.appendingPathComponent("History") ?? supportBase
+    }
+    private(set) lazy var history = HistoryStore(fileURL: historyBase.appendingPathComponent("history.json"))
+    private(set) lazy var log = LogSink(logDirectory: DevelopmentEnvironment.root?.appendingPathComponent("Logs"))
+    private(set) lazy var queue = JobQueue(engineURL: nil, log: log)
     /// 产物归属记录（应用私有，0600，不进入 Git）
-    let ownershipStore: OutputOwnershipStore
+    private(set) lazy var ownershipStore = OutputOwnershipStore(
+        fileURL: supportBase.appendingPathComponent(OutputOwnershipStore.defaultFileName)
+    )
     /// 清理审计日志（只含目录路径/大小/结果，不含任何图片内容）
-    let cleanupAudit: CleanupAuditLog
+    private(set) lazy var cleanupAudit = CleanupAuditLog(
+        fileURL: supportBase.appendingPathComponent("CleanupAudit/cleanup-audit.jsonl")
+    )
     /// 本次导出目标目录的「导出前是否已存在」快照：只有导出前不存在的目录才登记为 owned，
     /// 已存在的目录只登记 legacy 身份绑定（避免把用户预存目录接管为可清理产物）。
     private var pendingExportTargets: [UUID: (url: URL, eligibility: ExportEligibility)] = [:]
@@ -161,44 +178,79 @@ final class AppModel: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var prefetchTask: Task<Void, Never>?
+    private var infoLoadTasks: [String: Task<Void, Never>] = [:]
 
     init() {
-        let settings = SettingsStore()
-        if let root = DevelopmentEnvironment.root {
+        let developmentRoot = DevelopmentEnvironment.root
+        let testsFirstRun = DevelopmentEnvironment.testsFirstRun
+        let settings: SettingsStore
+        if let root = developmentRoot, testsFirstRun {
+            guard let defaults = UserDefaults(suiteName: "pkd.development.first-run.\(root.lastPathComponent)") else {
+                preconditionFailure("首次引导测试需要隔离的设置")
+            }
+            settings = SettingsStore(defaults: defaults)
+        } else {
+            settings = SettingsStore()
+        }
+        self.settings = settings
+        let supportBase = developmentRoot ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/PKD", isDirectory: true)
+        self.supportBase = supportBase
+        let needsGuide: Bool
+        if testsFirstRun {
+            needsGuide = !settings.hasCompletedFirstRun
+        } else if developmentRoot != nil {
+            needsGuide = false
+        } else {
+            let hasUseHistory = ["history.json", "collections.json"].contains {
+                FileManager.default.fileExists(atPath: supportBase.appendingPathComponent($0).path)
+            }
+            needsGuide = settings.needsFirstRunGuide(hasUseHistory: hasUseHistory)
+        }
+        firstRunStep = needsGuide ? .fileAccess : .ready
+
+        if let root = developmentRoot, !testsFirstRun || needsGuide {
             settings.libraryRoot = root.appendingPathComponent("Library")
             settings.outputRoot = root.appendingPathComponent("Extracted")
             settings.imageExportRoot = root.appendingPathComponent("Images")
-            settings.exportImagesOnly = true
+            if !testsFirstRun { settings.exportImagesOnly = true }
             settings.openFinderWhenDone = false
         }
-        let history = HistoryStore(fileURL: DevelopmentEnvironment.root?.appendingPathComponent("History/history.json"))
-        let log = LogSink(logDirectory: DevelopmentEnvironment.root?.appendingPathComponent("Logs"))
-        self.settings = settings
-        self.history = history
-        self.log = log
-        self.queue = JobQueue(engineURL: nil, log: log)
+        firstRunChoices = SettingsStore.FirstRunChoices(settings: settings)
+        AppModel.current = self
+        if isReady { startApplication() }
+    }
+
+    func agreeToFileAccess() {
+        guard firstRunStep == .fileAccess else { return }
+        firstRunStep = .setup
+    }
+
+    func returnToFileAccess() {
+        guard firstRunStep == .setup else { return }
+        firstRunStep = .fileAccess
+    }
+
+    func completeFirstRun() {
+        guard firstRunStep == .setup else { return }
+        settings.completeFirstRun(with: firstRunChoices)
+        firstRunStep = .ready
+        startApplication()
+    }
+
+    private func startApplication() {
         // Only lifecycle wiring: remove abandoned PKD-temp directories from a
         // previous crashed/KILLed instance. Unknown/recent/active dirs are kept.
         queue.cleanupAbandonedTemporaryOutputs()
 
-        // 支持目录：正式版为 ~/Library/Application Support/PKD；开发副本落在隔离根目录。
-        let supportBase = DevelopmentEnvironment.root
-            ?? FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Library/Application Support/PKD", isDirectory: true)
-        self.ownershipStore = OutputOwnershipStore(
-            fileURL: supportBase.appendingPathComponent(OutputOwnershipStore.defaultFileName)
-        )
-        self.cleanupAudit = CleanupAuditLog(
-            fileURL: supportBase.appendingPathComponent("CleanupAudit", isDirectory: true)
-                .appendingPathComponent("cleanup-audit.jsonl")
-        )
-
         queue.concurrency = max(1, settings.maxConcurrentJobs)
+        queue.onStarted = { [weak self] job in
+            self?.rememberExportTarget(for: job)
+        }
         queue.onFinished = { [weak self] job in
             self?.handleFinished(job)
         }
 
-        AppModel.current = self
         collections.objectWillChange.sink { [weak self] _ in
             self?.filteredItemsCache = nil
             self?.objectWillChange.send()
@@ -384,8 +436,9 @@ final class AppModel: ObservableObject {
             }
             guard let job = queue.jobs.last, let result = job.exportedImages else { return }
             exportGallery = ExportGalleryRequest(title: item.title, directory: result.directory)
+            let hasPreview = (try? ExportedImage.scan(directory: result.directory))?.contains(where: \.isScenePreview) == true
             let report: [String: Any] = ["state": job.state.label, "files": result.files, "skipped": result.skippedFiles,
-                                       "hasPreview": FileManager.default.fileExists(atPath: result.directory.appendingPathComponent(ExperimentalPuppetPreview.outputName).path)]
+                                       "hasPreview": hasPreview]
             if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: root.appendingPathComponent("layers-validation.json"), options: .atomic)
             }
@@ -575,7 +628,7 @@ final class AppModel: ObservableObject {
     // MARK: - 素材库
 
     func refresh() {
-        guard !isScanning else { return }
+        guard isReady, !isScanning else { return }
         isScanning = true
         let root = DevelopmentEnvironment.root?.appendingPathComponent("Library") ?? settings.libraryRoot
 
@@ -587,14 +640,15 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             let scannedPaths = Set(scanned.compactMap { $0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path })
             let combined = scanned + self.importedItems.filter { !scannedPaths.contains($0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path ?? "") }
+            self.prefetchTask?.cancel()
+            for task in self.infoLoadTasks.values { task.cancel() }
+            self.infoLoadTasks.removeAll()
+            self.loadingInfo.removeAll()
+            self.infoCache.removeAll()
             self.items = combined
             self.isScanning = false
             let scannedIDs = Set(combined.map(\.id))
-            let scannedPackagePaths = Set(combined.compactMap { $0.pkgURL?.path })
             self.selection = self.selection.filter { scannedIDs.contains($0) }
-            self.infoCache = self.infoCache.filter { key, _ in
-                scannedPackagePaths.contains(key)
-            }
             // 清理指向已删除目录的「已解包」标记
             for item in scanned where self.history.entry(for: item.id) != nil {
                 _ = self.history.validatedEntry(for: item.id)
@@ -613,44 +667,27 @@ final class AppModel: ObservableObject {
         var statuses: [String: XRayStatus] = [:]
         var targets: [WallpaperItem] = []
         for item in items {
-            if item.pkgURL == nil {
-                statuses[item.id] = .unavailable
-            } else {
-                statuses[item.id] = .unknown
+            if let key = item.pkgURL?.path {
+                statuses[item.id] = infoCache[key].map { .loaded(Self.containsXRay($0)) }
+                    ?? (loadingInfo.contains(key) ? .scanning : .unknown)
                 targets.append(item)
+            } else {
+                statuses[item.id] = .unavailable
             }
         }
         xrayStatus = statuses
-        guard let engineURL = queue.engineURL else { return }
-        guard !targets.isEmpty else { return }
+        guard queue.engineURL != nil, !targets.isEmpty else { return }
 
         prefetchTask = Task { [weak self] in
             for item in targets {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, let self else { return }
                 guard let pkg = item.pkgURL else { continue }
-
-                let key = pkg.path
-                self?.xrayStatus[item.id] = .scanning
-
-                var resolved: Bool?
-                if let info = self?.infoCache[key] {
-                    resolved = Self.containsXRay(info)
-                } else if let cached = await self?.packageInfoCache.load(for: pkg) {
-                    self?.infoCache[key] = cached
-                    resolved = Self.containsXRay(cached)
-                } else if self?.loadingInfo.contains(key) != true {
-                    self?.loadingInfo.insert(key)
-                    let session = RepkgSession(executable: engineURL)
-                    let result = await session.info(for: pkg)
-                    self?.loadingInfo.remove(key)
-                    guard !Task.isCancelled else { return }
-                    if case .success(let info) = result {
-                        self?.infoCache[key] = info
-                        resolved = Self.containsXRay(info)
-                    }
+                self.loadInfo(for: item)
+                await self.infoLoadTasks[pkg.path]?.value
+                guard !Task.isCancelled else { return }
+                if self.xrayState(for: item.id) == .scanning {
+                    self.xrayStatus[item.id] = self.infoCache[pkg.path].map { .loaded(Self.containsXRay($0)) } ?? .failed
                 }
-
-                self?.xrayStatus[item.id] = resolved.map(XRayStatus.loaded) ?? .failed
             }
         }
     }
@@ -662,24 +699,26 @@ final class AppModel: ObservableObject {
     func loadInfo(for item: WallpaperItem) {
         guard let pkg = item.pkgURL else { return }
         let key = pkg.path
-        guard infoCache[key] == nil, !loadingInfo.contains(key) else { return }
+        if let info = infoCache[key] {
+            xrayStatus[item.id] = .loaded(Self.containsXRay(info))
+            return
+        }
         guard let engineURL = queue.engineURL else { return }
 
-        loadingInfo.insert(key)
-        Task { [weak self] in
-            let session = RepkgSession(executable: engineURL)
+        xrayStatus[item.id] = .scanning
+        guard loadingInfo.insert(key).inserted else { return }
+        infoLoadTasks[key] = Task { [weak self, packageInfoCache] in
+            let session = RepkgSession(executable: engineURL, packageInfoCache: packageInfoCache)
             let result = await session.info(for: pkg)
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
+            self.infoLoadTasks.removeValue(forKey: key)
             self.loadingInfo.remove(key)
             switch result {
             case .success(let info):
                 self.infoCache[key] = info
                 self.xrayStatus[item.id] = .loaded(Self.containsXRay(info))
             case .failure:
-                // 预读阶段失败过就保留 failed，这里只把「尚未读取」标成失败
-                if self.xrayState(for: item.id) == .unknown {
-                    self.xrayStatus[item.id] = .failed
-                }
+                self.xrayStatus[item.id] = .failed
             }
         }
     }
@@ -690,32 +729,42 @@ final class AppModel: ObservableObject {
         requestExtraction(for: extractableSelection)
     }
 
+    func canExportSceneImages(for item: WallpaperItem) -> Bool {
+        guard item.isExtractable, let pkg = item.pkgURL else { return false }
+        return item.type == "scene" || pkg.lastPathComponent.lowercased() == "scene.pkg" ||
+            infoCache[pkg.path].map { ExportAssessment(info: $0).hasSceneDescription } == true
+    }
+
     /// 指定目标解包（详情页底栏用它解包当前单个，不必先改选区）
-    func requestExtraction(for items: [WallpaperItem]) {
+    func requestExtraction(for items: [WallpaperItem], imageOnly override: Bool? = nil) {
+        guard isReady else { return }
         let targets = items.filter(\.isExtractable)
         guard !targets.isEmpty else { return }
+        let imageOnly = override ?? settings.exportImagesOnly
 
         let estimate = targets.reduce(Int64(0)) {
-            $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: settings.convertTextures)
+            $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: imageOnly || settings.convertTextures)
         }
 
         if settings.confirmBeforeStart {
             pendingConfirm = ConfirmRequest(
                 items: targets,
+                imageOnly: imageOnly,
                 estimateBytes: estimate,
                 availableBytes: DiskSpace.availableBytes(
-                    at: settings.exportImagesOnly
+                    at: imageOnly
                         ? FileManager.default.temporaryDirectory
                         : settings.outputRoot
                 )
             )
         } else {
-            performExtraction(targets)
+            performExtraction(targets, imageOnly: imageOnly)
         }
     }
 
-    func performExtraction(_ targets: [WallpaperItem]) {
-        let imageOnly = settings.exportImagesOnly
+    func performExtraction(_ targets: [WallpaperItem], imageOnly override: Bool? = nil) {
+        guard isReady else { return }
+        let imageOnly = override ?? settings.exportImagesOnly
         let root = imageOnly ? settings.imageExportRoot : settings.outputRoot
 
         do {
@@ -730,29 +779,30 @@ final class AppModel: ObservableObject {
             settings: settings,
             imageExportDestination: imageOnly ? settings.imageExportRoot : nil
         )
-        // 记录导出前可信快照：只有「新建目录」或「之前确实可信且未混入未知内容」的目录，
-        // 导出成功后才可以继续整目录可清理；其余保持只读。
-        for job in created {
-            let folder = OutputLayout.folderName(for: job.item)
-            let target = job.imageExportDestination?.appendingPathComponent(folder, isDirectory: true)
-                ?? OutputLayout.outputDirectory(for: job.item, root: settings.outputRoot)
-            let canonical = StorageScanner.canonicalPath(target)
-            let existingRecord = ownershipStore.ownedRecord(forCanonicalPath: canonical)
-            let eligibility = OutputOwnershipStore.exportEligibility(directory: target,
-                                                                     existingRecord: existingRecord)
-            pendingExportTargets[job.id] = (target, eligibility)
-        }
         if created.isEmpty {
             alertMessage = "所选项目都无法解包（缺少 pkg 或类型为视频）"
         }
         // 刻意不切换页签：解包时保持当前视图，只在「队列」上显示角标
     }
 
+    /// 每次开工前重新拍下归属快照，包含用户手动重试的任务。
+    private func rememberExportTarget(for job: ExtractJob) {
+        let target = job.imageExportDirectory ?? job.outputDirectory
+        let canonical = StorageScanner.canonicalPath(target)
+        let existingRecord = ownershipStore.ownedRecord(forCanonicalPath: canonical)
+        let eligibility = OutputOwnershipStore.exportEligibility(directory: target, existingRecord: existingRecord)
+        pendingExportTargets[job.id] = (target, eligibility)
+    }
+
     private func handleFinished(_ job: ExtractJob) {
         // 无论成功/失败/取消都消费掉导出前快照，避免字典泄漏。
         let preState = pendingExportTargets.removeValue(forKey: job.id)
-        guard job.report != nil else { return }
+        guard let report = job.report, report.verdict.isSuccess else { return }
         if case .cancelled = job.state { return }
+        markVisited(job.item)
+
+        guard let recordPath = job.resultDirectory else { return }
+        let fileCount = job.exportedImages.map { $0.files.count + $0.skippedFiles.count } ?? report.outputFileCount
 
         let verdictText: String
         switch job.state {
@@ -762,40 +812,30 @@ final class AppModel: ObservableObject {
         default: verdictText = job.state.label
         }
 
-        if job.report?.verdict.isSuccess == true {
-            markVisited(job.item)
-            // 仅导出图片时，历史记录指向图片目录（临时解包目录已被删除）
-            let recordPath = job.exportedImages?.directory ?? job.outputDirectory
-
-            history.record(
-                id: job.item.id,
-                outputPath: recordPath,
-                verdict: verdictText,
-                fileCount: job.report?.outputFileCount ?? 0,
-                xrayCleanFile: job.xray.cleanFiles.first,
-                xrayLayerFile: job.xray.xrayFiles.first
+        history.record(
+            id: job.item.id,
+            outputPath: recordPath,
+            verdict: verdictText,
+            fileCount: fileCount,
+            xrayCleanFile: job.xray.cleanFiles.first,
+            xrayLayerFile: job.xray.xrayFiles.first
+        )
+        if let preState, preState.url.standardizedFileURL == recordPath.standardizedFileURL {
+            let allowedRoot = job.imageExportDestination ?? settings.outputRoot
+            let outcome = ownershipStore.recordAfterExport(
+                directory: recordPath,
+                itemID: job.item.id,
+                allowedCanonicalRoots: [StorageScanner.canonicalPath(allowedRoot)],
+                eligibility: preState.eligibility
             )
-            // 数据安全：记录本应用产物归属（只在当前输出根之下登记；失败不影响导出）。
-            // 只有导出前不存在的目录才登记 owned；已存在的目录只登记 legacy 身份绑定。
-            let allowedRoot = settings.exportImagesOnly
-                ? StorageScanner.canonicalPath(settings.imageExportRoot)
-                : StorageScanner.canonicalPath(settings.outputRoot)
-            if let preState {
-                let outcome = ownershipStore.recordAfterExport(
-                    directory: recordPath,
-                    itemID: job.item.id,
-                    allowedCanonicalRoots: [allowedRoot],
-                    eligibility: preState.eligibility
-                )
-                if case .rejected(let reason) = outcome {
-                    log.append(jobID: job.id,
-                               text: "警告：产物归属未登记（\(reason)），该目录将保持只读",
-                               kind: .warning)
-                }
+            if case .rejected(let reason) = outcome {
+                log.append(jobID: job.id,
+                           text: "警告：产物归属未登记（\(reason)），该目录将保持只读",
+                           kind: .warning)
             }
-            if settings.openFinderWhenDone {
-                NSWorkspace.shared.activateFileViewerSelecting([recordPath])
-            }
+        }
+        if settings.openFinderWhenDone {
+            NSWorkspace.shared.activateFileViewerSelecting([recordPath])
         }
     }
 
@@ -830,6 +870,7 @@ final class AppModel: ObservableObject {
     }
 
     func chooseLocalPackages() {
+        guard isReady else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = true
@@ -841,6 +882,7 @@ final class AppModel: ObservableObject {
     }
 
     func importWallpapers(_ urls: [URL]) {
+        guard isReady else { return }
         if let root = DevelopmentEnvironment.root?.resolvingSymlinksInPath(), urls.contains(where: { !$0.resolvingSymlinksInPath().path.hasPrefix(root.path + "/") }) {
             alertMessage = "开发副本仅接受占位数据目录中的文件。"
             return
@@ -979,7 +1021,7 @@ final class AppModel: ObservableObject {
     }
 
     func refreshStorage() {
-        guard !isScanningStorage else { return }
+        guard isReady, !isScanningStorage else { return }
         isScanningStorage = true
 
         let extractRoot = settings.outputRoot
