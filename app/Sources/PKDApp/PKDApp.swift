@@ -27,7 +27,13 @@ struct PKDApp: App {
 
     var body: some Scene {
         WindowGroup(DevelopmentEnvironment.isDevelopment ? "PKD 开发预览" : "PKD 解包器") {
-            RootView()
+            Group {
+                if model.isReady {
+                    RootView()
+                } else {
+                    FirstRunGuide(model: model)
+                }
+            }
                 .environmentObject(model)
                 .environmentObject(appearance)
                 .environmentObject(accessibility)
@@ -50,28 +56,30 @@ struct PKDApp: App {
                 Button("检查更新…") {
                     updater.checkForUpdates()
                 }
+                .disabled(!model.isReady)
             }
 
             CommandGroup(after: .newItem) {
                 Button("打开壁纸包…") { model.chooseLocalPackages() }
                     .keyboardShortcut("o", modifiers: .command)
-                    .disabled(model.isImporting)
+                    .disabled(!model.isReady || model.isImporting)
                 Button("刷新素材库") {
                     model.refreshCurrentContext()
                 }
                 .keyboardShortcut("r", modifiers: .command)
+                .disabled(!model.isReady)
 
                 Button("解包所选") {
                     model.requestExtraction()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(model.extractableSelection.isEmpty)
+                .disabled(!model.isReady || model.extractableSelection.isEmpty)
 
                 Button("取消全部任务") {
                     model.queue.cancelAll()
                 }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(model.queue.activeCount == 0)
+                .disabled(!model.isReady || model.queue.activeCount == 0)
 
                 Divider()
 
@@ -81,7 +89,7 @@ struct PKDApp: App {
                     }
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                .disabled(model.focusedItem.map { model.history.entry(for: $0.id) != nil } != true)
+                .disabled(!model.isReady || model.focusedItem.map { model.history.entry(for: $0.id) != nil } != true)
 
                 Button("在 Finder 中显示") {
                     if let item = model.focusedItem {
@@ -89,38 +97,44 @@ struct PKDApp: App {
                     }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(model.focusedItem == nil)
+                .disabled(!model.isReady || model.focusedItem == nil)
             }
 
             CommandMenu("任务") {
                 Button("重试失败任务") { model.queue.retryAllFailed() }
-                    .disabled(model.queue.failedCount == 0)
+                    .disabled(!model.isReady || model.queue.failedCount == 0)
 
                 Button("清除已完成任务") { model.queue.removeFinished() }
-                    .disabled(!model.queue.jobs.contains { $0.state.isTerminal })
+                    .disabled(!model.isReady || !model.queue.jobs.contains { $0.state.isTerminal })
 
                 Divider()
 
                 Button("取消全部任务") { model.queue.cancelAll() }
-                    .disabled(model.queue.activeCount == 0)
+                    .disabled(!model.isReady || model.queue.activeCount == 0)
             }
 
             CommandMenu("视图") {
                 Button("全部壁纸") { model.nav = .library(.all) }
                     .keyboardShortcut("1", modifiers: .command)
+                    .disabled(!model.isReady)
                 Button("可解包") { model.nav = .library(.extractable) }
                     .keyboardShortcut("2", modifiers: .command)
+                    .disabled(!model.isReady)
                 Button("未解包") { model.nav = .library(.notExtracted) }
                     .keyboardShortcut("3", modifiers: .command)
+                    .disabled(!model.isReady)
                 Button("已解包") { model.nav = .library(.extracted) }
                     .keyboardShortcut("4", modifiers: .command)
+                    .disabled(!model.isReady)
 
                 Divider()
 
                 Button("队列") { model.nav = .queue }
                     .keyboardShortcut("5", modifiers: .command)
+                    .disabled(!model.isReady)
                 Button("存储") { model.nav = .storage }
                     .keyboardShortcut("6", modifiers: .command)
+                    .disabled(!model.isReady)
 
                 Divider()
 
@@ -128,6 +142,7 @@ struct PKDApp: App {
                     model.toggleInspector()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
+                .disabled(!model.isReady)
 
                 Button("清空日志") {
                     model.logController.clear()
@@ -141,6 +156,7 @@ struct PKDApp: App {
                     )
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
+                .disabled(!model.isReady)
             }
         }
 
@@ -160,6 +176,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         // 同步强杀子进程：否则退出后 repkg 会继续往输出目录写 GB 级文件
-        AppModel.current?.queue.terminateAllChildren()
+        if let model = AppModel.current, model.isReady { model.queue.terminateAllChildren() }
     }
 }

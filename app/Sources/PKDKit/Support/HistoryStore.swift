@@ -33,10 +33,13 @@ public final class HistoryStore: ObservableObject {
         entries[id]
     }
 
-    /// 带磁盘校验的查询（目录被删则清除标记）。
+    /// 带磁盘校验的查询（目录被删或已无产物则清除标记）。
     public func validatedEntry(for id: String) -> HistoryEntry? {
         guard let entry = entries[id] else { return nil }
-        if !FileManager.default.fileExists(atPath: entry.outputPath) {
+        let fm = FileManager.default
+        let directory = URL(fileURLWithPath: entry.outputPath, isDirectory: true)
+        let visibleEntries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles])
+        if !fm.fileExists(atPath: entry.outputPath) || visibleEntries?.isEmpty == true {
             entries.removeValue(forKey: id)
             scheduleSave()
             return nil

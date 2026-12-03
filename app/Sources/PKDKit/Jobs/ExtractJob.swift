@@ -72,7 +72,7 @@ final class ProgressBox: @unchecked Sendable {
 public final class ExtractJob: ObservableObject, Identifiable {
     public let id = UUID()
     public let item: WallpaperItem
-    public let request: ExtractRequest
+    public internal(set) var request: ExtractRequest
 
     @Published public var state: JobState = .queued
     @Published public var progress = ExtractProgress()
@@ -86,6 +86,7 @@ public final class ExtractJob: ObservableObject, Identifiable {
     public var imageExportDestination: URL?
     @Published public var exportedImages: ImageExportResult?
     public var imageConflictPolicy: ImageConflictPolicy = .keepBoth
+    public internal(set) var sceneImageContent: SceneImageContent = .both
     public var startedAt: Date?
     public var endedAt: Date?
     public var session: RepkgSession?
@@ -98,6 +99,17 @@ public final class ExtractJob: ObservableObject, Identifiable {
     }
 
     public var outputDirectory: URL { request.outputDirectory }
+
+    public var imageExportDirectory: URL? {
+        imageExportDestination.map { OutputLayout.outputDirectory(for: item, root: $0, sceneImages: sceneImageContent) }
+    }
+
+    public var resultDirectory: URL? {
+        guard state.isTerminal, report?.verdict.isSuccess == true else { return nil }
+        guard imageExportDestination != nil else { return outputDirectory }
+        guard let exportedImages, !exportedImages.isEmpty else { return nil }
+        return exportedImages.directory
+    }
 
     public var durationText: String {
         guard let start = startedAt else { return "—" }

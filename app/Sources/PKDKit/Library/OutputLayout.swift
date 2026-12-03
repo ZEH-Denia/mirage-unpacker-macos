@@ -3,16 +3,20 @@ import Foundation
 public enum OutputLayout {
     /// 输出子目录名：`<标题>_<workshopID>`。
     /// 标题可能重复（素材库里有两个都叫「鸣潮」），也可能含 `/`，因此必须清洗并拼上 id。
-    public static func folderName(for item: WallpaperItem) -> String {
+    public static func folderName(for item: WallpaperItem, sceneImages: SceneImageContent = .both) -> String {
         let sanitized = sanitize(item.title)
-        if sanitized.isEmpty {
-            return item.id
+        let suffix: String
+        switch sceneImages {
+        case .complete: suffix = "（整图）"
+        case .parts: suffix = "（散件）"
+        case .both: suffix = ""
         }
-        return "\(sanitized)_\(item.id)"
+        let title = String(sanitized.prefix(80 - suffix.count)) + suffix
+        return title.isEmpty ? item.id : "\(title)_\(item.id)"
     }
 
-    public static func outputDirectory(for item: WallpaperItem, root: URL) -> URL {
-        root.appendingPathComponent(folderName(for: item), isDirectory: true)
+    public static func outputDirectory(for item: WallpaperItem, root: URL, sceneImages: SceneImageContent = .both) -> URL {
+        root.appendingPathComponent(folderName(for: item, sceneImages: sceneImages), isDirectory: true)
     }
 
     /// 清洗文件名：替换路径分隔符与冒号，去掉首尾的点与空格，限长。

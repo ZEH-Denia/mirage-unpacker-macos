@@ -66,7 +66,7 @@ struct RootView: View {
             Button("开始解包") {
                 if let request = model.pendingConfirm {
                     model.pendingConfirm = nil
-                    model.performExtraction(request.items)
+                    model.performExtraction(request.items, imageOnly: request.imageOnly)
                 }
             }
         } message: {
@@ -291,19 +291,22 @@ struct RootView: View {
     private func confirmMessage(_ request: AppModel.ConfirmRequest) -> String {
         let estimate = ByteCountFormatter.string(fromByteCount: request.estimateBytes, countStyle: .file)
 
-        if model.settings.exportImagesOnly {
+        if request.imageOnly {
             var text = "将从 \(request.items.count) 个壁纸导出图片到：\n\(model.settings.imageExportRoot.path)"
             text += "\n重复图片：\(model.settings.imageConflictPolicy.title)"
-            var counts: [ExportAssessment.Kind: Int] = [:]
-            for item in request.items {
-                let info = item.pkgURL.flatMap { model.infoCache[$0.path] }
-                let kind = info.map { ExportAssessment(info: $0).kind } ?? .unknown
-                counts[kind, default: 0] += 1
+            text += "\n\(model.settings.sceneImageContent.title)"
+            if model.settings.sceneImageContent != .parts {
+                var counts: [ExportAssessment.Kind: Int] = [:]
+                for item in request.items {
+                    let info = item.pkgURL.flatMap { model.infoCache[$0.path] }
+                    let kind = info.map { ExportAssessment(info: $0).kind } ?? .unknown
+                    counts[kind, default: 0] += 1
+                }
+                text += "\n\n" + ExportAssessment.Kind.allCases.compactMap { kind in
+                    guard let count = counts[kind] else { return nil }
+                    return "\(kind.title)：\(count) 项"
+                }.joined(separator: "\n")
             }
-            text += "\n\n" + ExportAssessment.Kind.allCases.compactMap { kind in
-                guard let count = counts[kind] else { return nil }
-                return "\(kind.title)：\(count) 项"
-            }.joined(separator: "\n")
             text += "\n\n解包在临时目录进行，完成后只保留图片，其余自动清理。"
             if let available = request.availableBytes {
                 text += "\n临时空间需求约 \(estimate)，当前剩余 "

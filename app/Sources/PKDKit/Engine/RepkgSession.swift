@@ -97,14 +97,15 @@ final class ExtractLinePump: @unchecked Sendable {
 
 /// 一次解包会话。每个任务持有独立实例，取消互不干扰。
 public final class RepkgSession: @unchecked Sendable {
-    private static let packageInfoCache = PackageInfoCache()
-
     public let executable: URL
     private let runner: ProcessRunning
+    private let packageInfoCache: PackageInfoCache
 
-    public init(executable: URL, runner: ProcessRunning = RealProcessRunner()) {
+    public init(executable: URL, runner: ProcessRunning = RealProcessRunner(),
+                packageInfoCache: PackageInfoCache = PackageInfoCache()) {
         self.executable = executable
         self.runner = runner
+        self.packageInfoCache = packageInfoCache
     }
 
     /// 探活：返回 `repkg 0.4.0+…` 这样的版本串。
@@ -122,10 +123,12 @@ public final class RepkgSession: @unchecked Sendable {
     }
 
     public func info(for pkg: URL) async -> Result<PkgInfo, InfoFailure> {
-        if let cached = await Self.packageInfoCache.load(for: pkg) {
+        if let cached = await packageInfoCache.load(for: pkg) {
             return .success(cached)
         }
 
+        guard !Task.isCancelled else { return .failure(.processFailed("已取消")) }
+        let fingerprint = PackageInfoCache.fingerprint(for: pkg)
         let request = ProcessRequest(executable: executable, arguments: ["info", pkg.path, "-e"])
 
         let output: ProcessOutput
@@ -141,7 +144,13 @@ public final class RepkgSession: @unchecked Sendable {
         }
 
         if let info = parser.result() {
-            await Self.packageInfoCache.store(info, for: pkg)
+            guard !Task.isCancelled else { return .failure(.processFailed("已取消")) }
+            if let fingerprint {
+                await packageInfoCache.store(info, for: pkg, fingerprint: fingerprint)
+                guard fingerprint == PackageInfoCache.fingerprint(for: pkg) else {
+                    return .failure(.processFailed("读取期间包文件已变更，请重新分析"))
+                }
+            }
             return .success(info)
         }
         if parser.fatal != nil || output.stdoutLines.contains("Input file not found") {

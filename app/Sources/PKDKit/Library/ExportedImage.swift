@@ -1,11 +1,14 @@
 import Foundation
 import ImageIO
+import Darwin
 
 public struct ExportedImage: Identifiable, Sendable, Equatable {
+    private static let scenePreviewAttribute = "com.zeh.pkd.scene-preview"
     public let url: URL
     public let width: Int
     public let height: Int
     public let bytes: Int64
+    public let isScenePreview: Bool
     private let modifiedAt: Date
     public var id: URL { url }
     public var role: String {
@@ -19,7 +22,23 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
     public var detail: String {
         "\(width) × \(height) · \(url.pathExtension.uppercased()) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
     }
-    private var isScenePreview: Bool {
+    static func markScenePreview(at url: URL) {
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return }
+            _ = setxattr(path, scenePreviewAttribute, nil, 0, 0, XATTR_NOFOLLOW)
+        }
+    }
+
+    static func scenePreviewStatus(at url: URL) -> Bool? {
+        if isLegacyScenePreview(url) { return true }
+        return url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return nil }
+            if getxattr(path, scenePreviewAttribute, nil, 0, 0, XATTR_NOFOLLOW) >= 0 { return true }
+            return errno == ENOATTR ? false : nil
+        }
+    }
+
+    private static func isLegacyScenePreview(_ url: URL) -> Bool {
         let name = url.deletingPathExtension().lastPathComponent
         let base = "场景预览-实验"
         if name == base { return true }
@@ -40,14 +59,18 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
         var images: [ExportedImage] = []
         for case let url as URL in enumerator {
             try Task.checkCancellation()
-            guard extensions.contains(url.pathExtension.lowercased()), url.lastPathComponent.lowercased() != "preview.jpg",
+            guard extensions.contains(url.pathExtension.lowercased()),
                   url.resolvingSymlinksInPath().path.hasPrefix(root.path + "/"),
                   let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]), info.isRegularFile == true,
                   let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
                   let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = metadata[kCGImagePropertyPixelWidth] as? Int,
                   let height = metadata[kCGImagePropertyPixelHeight] as? Int else { continue }
-            images.append(ExportedImage(url: url, width: width, height: height, bytes: Int64(info.fileSize ?? 0), modifiedAt: info.contentModificationDate ?? .distantPast))
+            let isScenePreview = scenePreviewStatus(at: url) == true
+            guard isScenePreview || url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
+            images.append(ExportedImage(url: url, width: width, height: height, bytes: Int64(info.fileSize ?? 0),
+                                        isScenePreview: isScenePreview,
+                                        modifiedAt: info.contentModificationDate ?? .distantPast))
         }
         return images.sorted {
             let lhsPreview = $0.isScenePreview

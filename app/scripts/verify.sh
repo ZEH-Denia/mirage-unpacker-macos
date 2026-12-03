@@ -89,11 +89,12 @@ else
 fi
 
 echo "==> 2 单元测试"
+run_stage "首次设置与升级兼容" 11 "$LOG_DIR/first-run-settings.log" "$SELFTEST" --first-run-settings
 UNIT_LOG="$LOG_DIR/unit.log"
 if "$SELFTEST" >"$UNIT_LOG" 2>&1; then
   count=$(assertion_count "$UNIT_LOG")
-  if [ "$count" != "175" ]; then
-    fail "单测（通过项数与约定不一致：实际 ${count:-缺少计数}，约定 175，见 ${UNIT_LOG}）"
+  if [ "$count" != "180" ]; then
+    fail "单测（通过项数与约定不一致：实际 ${count:-缺少计数}，约定 180，见 ${UNIT_LOG}）"
   else
     pass "单测（${count} 项断言）"
   fi
@@ -124,8 +125,10 @@ fi
 SHARED_DIR=$(mktemp -d)
 if python3 "$REPO/tools/testdata/make_shared_texture_scene.py" "$SHARED_DIR" >/dev/null 2>&1; then
   run_stage "共享单纹理场景队列" 5 "$LOG_DIR/shared.log" "$SELFTEST" --scene-queue "$SHARED_DIR/scene.pkg" 400 320
+  run_stage "场景图片三种导出内容" 38 "$LOG_DIR/scene-export-content.log" "$SELFTEST" --scene-export-content "$SHARED_DIR"
 else
   unverified "共享单纹理场景队列（素材生成失败）"
+  unverified "场景图片三种导出内容（素材生成失败）"
 fi
 rm -rf "$SHARED_DIR"
 
@@ -187,7 +190,7 @@ else
     "更新恢复状态机|25|fault-update-recovery-tests.sh" \
     "进程 supervisor|12|fault-supervisor-tests.sh" \
     "临时目录回收|14|fault-temp-cleanup-tests.sh" \
-    "JobQueue 临时租约|7|fault-jobqueue-temp-tests.sh" \
+    "JobQueue 临时租约|10|fault-jobqueue-temp-tests.sh" \
     "并发生命周期|11|fault-concurrency-tests.sh"; do
     IFS='|' read -r label expected script <<<"$spec"
     if [ ! -f "$REPO/tools/dev/$script" ]; then

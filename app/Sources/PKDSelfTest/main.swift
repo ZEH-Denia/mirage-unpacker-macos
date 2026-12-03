@@ -60,6 +60,46 @@ if CommandLine.arguments.contains("--storage-safety") {
 
 // MARK: - 队列集成测试入口（pkd-selftest --queue <pkg>）
 
+if CommandLine.arguments.contains("--first-run-settings") {
+    verifyFirstRunSettings()
+    print(failures == 0 ? "✅ 首次设置通过（\(checks) 项断言）" : "❌ \(failures) 项失败")
+    exit(failures == 0 ? 0 : 1)
+}
+
+@MainActor
+func verifyFirstRunSettings() {
+    let suite = "pkd.first-run.test.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else { check(false, "无法创建测试设置"); return }
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let settings = SettingsStore(defaults: defaults)
+    check(settings.needsFirstRunGuide(), "空设置应显示首次引导")
+    check(!settings.needsFirstRunGuide(hasUseHistory: true), "有操作历史的用户继续使用原设置")
+    defaults.set(true, forKey: "pkd.exportImagesOnly")
+    check(!SettingsStore(defaults: defaults).needsFirstRunGuide(), "升级应保留曾保存的导出设置")
+    defaults.removeObject(forKey: "pkd.exportImagesOnly")
+
+    var choices = SettingsStore.FirstRunChoices(settings: settings)
+    let testRoot = URL(fileURLWithPath: "/tmp/pkd-first-run-test-path")
+    choices.libraryRoot = testRoot.appendingPathComponent("library")
+    choices.outputRoot = testRoot.appendingPathComponent("extracted")
+    choices.imageExportRoot = testRoot.appendingPathComponent("images")
+    choices.exportImagesOnly = true
+    choices.sceneImageContent = .complete
+    choices.imageConflictPolicy = .skip
+
+    check(SettingsStore(defaults: defaults).needsFirstRunGuide(), "只编辑草稿不得绕过引导")
+    settings.completeFirstRun(with: choices)
+    let reopened = SettingsStore(defaults: defaults)
+    check(reopened.hasCompletedFirstRun && !reopened.needsFirstRunGuide(), "完成并重新打开后跳过引导")
+    checkEqual(reopened.libraryRoot, choices.libraryRoot, "保留素材目录")
+    checkEqual(reopened.outputRoot, choices.outputRoot, "保留完整解包目录")
+    checkEqual(reopened.imageExportRoot, choices.imageExportRoot, "保留图片目录")
+    check(reopened.exportImagesOnly, "保留导出模式")
+    checkEqual(reopened.sceneImageContent, .complete, "保留场景导出内容")
+    checkEqual(reopened.imageConflictPolicy, .skip, "保留重名处理选择")
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--render-directory"), index + 1 < CommandLine.arguments.count {
     do {
         let outcome = try ExperimentalPuppetPreview.renderDetailed(in: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
@@ -240,7 +280,7 @@ func runRenderFixtureTest(directory: URL) async {
         }
         if case .partial = job.state { check(true, "静态预览应提示实验限制") }
         else { check(false, "错误队列状态：\(job.state.label)") }
-        check(job.exportedImages?.files.contains(ExperimentalPuppetPreview.outputName) == true, "队列应导出组合画面")
+        check(job.exportedImages?.files.contains("Placeholder.png") == true, "队列应按壁纸标题导出组合画面")
         check(job.exportedImages.map { Set(["正常.png", "X-Ray.png"]).isSubset(of: $0.files) } == true,
               "队列应同时导出正常层和位于子目录的 X-Ray 层")
     } catch { check(false, "多图层渲染：\(error.localizedDescription)") }
@@ -721,6 +761,87 @@ func runImageConflictQueueTest(pkg: URL) async {
     }
 }
 
+if let index = CommandLine.arguments.firstIndex(of: "--scene-export-content"), index + 1 < CommandLine.arguments.count {
+    await runSceneExportContentTest(directory: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+    print(failures == 0 ? "✅ 场景导出内容通过（\(checks) 项断言）" : "❌ \(failures) 项失败")
+    exit(failures == 0 ? 0 : 1)
+}
+
+@MainActor
+func runSceneExportContentTest(directory: URL) async {
+    guard case .success(let engine) = RepkgLocator.locate() else { check(false, "未找到引擎"); return }
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent("pkd-scene-content-\(UUID().uuidString)")
+    let suite = "pkd.scene.content.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suite) else { check(false, "无法创建测试设置"); return }
+    defer { try? FileManager.default.removeItem(at: base); defaults.removePersistentDomain(forName: suite) }
+
+    let queue = JobQueue(engineURL: engine.url, log: LogSink(logDirectory: base.appendingPathComponent("logs")))
+    let destination = base.appendingPathComponent("images")
+    var outputDirectories: Set<URL> = []
+    for (preference, package, preview, expected) in [
+        (nil, "scene.pkg", "shared.png", ["shared.png", "shared (2).png"]),
+        ("complete", "scene.pkg", "shared.png", ["shared.png"]),
+        ("parts", "scene.pkg", nil, ["shared.png"]),
+        ("complete", "single.pkg", "场景_测试.png", ["场景_测试.png"]),
+        ("both", "single.pkg", "场景_测试.png", ["shared.png", "场景_测试.png"]),
+        ("complete", "unsupported.pkg", nil, []),
+        ("both", "unsupported.pkg", nil, ["shared.png"]),
+    ] {
+        defaults.set(preference, forKey: "pkd.sceneImageContent")
+        let settings = SettingsStore(defaults: defaults)
+        settings.convertTextures = false
+        settings.flattenOutput = preference == "complete"
+        let pkg = directory.appendingPathComponent(package)
+        let item = WallpaperItem(id: package == "scene.pkg" ? "scene" : package,
+                                 folderURL: directory, title: package == "scene.pkg" ? "shared" : "场景/测试",
+                                 type: "scene", previewURL: nil,
+                                 pkgURL: pkg, contentRating: "", tags: [], pkgSize: 0, issue: nil)
+        guard let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: destination).first else {
+            check(false, "无法创建场景导出任务")
+            return
+        }
+        settings.sceneImageContent = preference == "parts" ? .complete : .parts
+        for _ in 0..<100 where !job.state.isTerminal {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let label = "\(preference ?? "默认") / \(package)"
+        check(job.report?.verdict.isSuccess == true, "\(label) 应先成功解包")
+        checkEqual(Set(job.exportedImages?.files ?? []), Set(expected), "\(label) 应只写入所选图片")
+        if preference == "parts" { checkEqual(job.state, .succeeded, "散件导出不应尝试拼接") }
+        if expected.isEmpty {
+            if case .failed = job.state { check(true, "\(label) 无法合成时应显示失败") }
+            else { check(false, "\(label) 无法合成时应显示失败") }
+            check(job.resultDirectory == nil, "\(label) 失败时不应出现结果入口")
+        } else if let output = job.resultDirectory {
+            check(outputDirectories.insert(output).inserted, "\(label) 输出目录不得混入其他模式的文件")
+            let files = (try? FileManager.default.contentsOfDirectory(atPath: output.path)) ?? []
+            checkEqual(Set(files), Set(expected), "\(label) 结果目录应只包含本模式的文件")
+            let images = (try? ExportedImage.scan(directory: output)) ?? []
+            checkEqual(images.filter { $0.role == "实验性场景预览" }.map { $0.url.lastPathComponent },
+                       preview.map { [$0] } ?? [], "\(label) 相册应准确识别同名整图")
+            if package == "single.pkg", let preview {
+                let png = output.appendingPathComponent(preview)
+                let image = CGImageSourceCreateWithURL(png as CFURL, nil).flatMap {
+                    CGImageSourceCreateImageAtIndex($0, 0, nil)
+                }
+                var pixel = [UInt8](repeating: 0, count: 4)
+                if let image {
+                    pixel.withUnsafeMutableBytes { bytes in
+                        let bitmap = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                        let context = CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: bitmap)
+                        context?.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                    }
+                }
+                checkEqual(pixel, [255, 0, 0, 255], "\(label) 透明贴图应合成不透明的场景底色")
+            }
+        } else {
+            check(false, "\(label) 缺少导出目录")
+        }
+    }
+    checkEqual(SettingsStore(defaults: defaults).sceneImageContent, .parts, "重启后应读回场景导出设置")
+}
+
 if let index = CommandLine.arguments.firstIndex(of: "--puppet-queue"), index + 1 < CommandLine.arguments.count {
     await runPuppetQueueTest(pkg: URL(fileURLWithPath: CommandLine.arguments[index + 1]), expectPreview: true)
     print(failures == 0 ? "✅ puppet 队列验证通过（\(checks) 项断言）" : "❌ \(failures) 项失败")
@@ -761,14 +882,14 @@ func runPuppetQueueTest(pkg: URL, expectPreview: Bool, expectedWidth: Int = 3232
     if CommandLine.arguments.contains("--expect-no-texture-errors") {
         check(!job.warnings.contains { $0.contains("纹理写入失败") || $0.contains("纹理读取失败") }, "纹理转换不应失败")
     }
-    let url = base.appendingPathComponent("images/测试_generic-puppet-test/\(ExperimentalPuppetPreview.outputName)")
+    let url = base.appendingPathComponent("images/测试_generic-puppet-test/测试.png")
     let image = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
     if expectPreview {
         check(image?.width == expectedWidth && image?.height == expectedHeight, "应导出 \(expectedWidth)×\(expectedHeight) 的场景预览")
         check(job.warnings.contains { $0.contains("实验性静态姿态") && $0.contains("已组合") }, "应提示静态预览范围与实际组合图层数")
         let exported = job.exportedImages?.files ?? []
-        check(exported.contains(ExperimentalPuppetPreview.outputName)
-              && exported.contains(where: { $0 != ExperimentalPuppetPreview.outputName }),
+        check(exported.contains("测试.png")
+              && exported.contains(where: { $0 != "测试.png" }),
               "预览与原图应同时保留")
     } else {
         check(image == nil, "不支持的结构不应生成伪预览")
@@ -1271,18 +1392,30 @@ do {
     let package = base.appendingPathComponent("scene.pkg")
     let cache = PackageInfoCache(directory: base.appendingPathComponent("cache", isDirectory: true))
     try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: base) }
     try? Data([1, 2, 3]).write(to: package)
+    let date = Date(timeIntervalSince1970: 1_700_000_000)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: package.path)
 
     let info = PkgInfo(packagePath: package.path, entries: [PkgEntryInfo(path: "scene.json", size: 3)])
     await cache.store(info, for: package)
     let cached = await cache.load(for: package)
     checkEqual(cached, info, "同一包文件应命中磁盘缓存")
 
+    try Data([4, 5, 6]).write(to: package, options: .atomic)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: package.path)
+    check(await cache.load(for: package) == nil, "原子替换的包不能复用同大小、同修改时间的缓存")
+
+    await cache.store(info, for: package)
+    try Data([7, 8, 9]).write(to: package)
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: package.path)
+    check(await cache.load(for: package) == nil, "原地覆盖的包不能复用同大小、同修改时间的缓存")
+
+    await cache.store(info, for: package)
     try? Data([1, 2, 3, 4]).write(to: package)
     let stale = await cache.load(for: package)
     check(stale == nil, "包文件变化后应忽略旧缓存")
-    try? FileManager.default.removeItem(at: base)
-}
+} catch { check(false, "磁盘缓存：\(error.localizedDescription)") }
 
 section("集成测试：真实 repkg")
 do {
@@ -1546,6 +1679,28 @@ do {
     checkEqual(summary.active, 3, "读取、运行、取消中都算进行中")
     check(summary.succeeded == 1 && summary.partial == 1 && summary.failed == 1 && summary.cancelled == 1, "终态应分别统计")
 } catch { check(false, "冲突规则：\(error.localizedDescription)") }
+
+section("同批导出保留仅大小写不同的图片")
+do {
+    let fm = FileManager.default
+    let base = fm.temporaryDirectory.appendingPathComponent("pkd-case-conflict-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: base) }
+    let work = base.appendingPathComponent("work")
+    let contents = [Data("first".utf8), Data("second".utf8)]
+    for (index, name) in ["Layer.png", "layer.png"].enumerated() {
+        let source = work.appendingPathComponent("\(index)/\(name)")
+        try fm.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try contents[index].write(to: source)
+    }
+    for policy in [ImageConflictPolicy.overwrite, .skip, .keepBoth] {
+        let result = ImageExporter.export(from: work, to: base, folderName: policy.rawValue,
+                                          xray: XRayLabelSummary(), conflictPolicy: policy)
+        let files = try fm.contentsOfDirectory(at: result.directory, includingPropertiesForKeys: nil)
+        check(Set(try files.map { try Data(contentsOf: $0) }) == Set(contents) &&
+              result.files.count == 2 && result.skippedFiles.isEmpty && result.failures.isEmpty,
+              "\(policy.title)应保留同一批次中的两张图片")
+    }
+} catch { check(false, "同批文件名冲突：\(error.localizedDescription)") }
 
 section("导出结果图片索引")
 do {

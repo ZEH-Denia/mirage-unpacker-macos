@@ -44,6 +44,14 @@ public struct ScenePreviewReport: Sendable, Equatable {
 public struct SceneRenderOutcome: Sendable {
     public let rendered: Bool
     public let report: ScenePreviewReport
+    /// 可直接作为整图使用的单层原图。
+    public let originalImage: URL?
+
+    init(rendered: Bool, report: ScenePreviewReport, originalImage: URL? = nil) {
+        self.rendered = rendered
+        self.report = report
+        self.originalImage = originalImage
+    }
 }
 
 /// 场景文件顺序下的 2D 图层与多个 puppet 默认静态姿态；不执行脚本、粒子或动画。
@@ -54,7 +62,7 @@ public enum ExperimentalPuppetPreview {
         try renderDetailed(in: directory).rendered
     }
 
-    public static func renderDetailed(in directory: URL) throws -> SceneRenderOutcome {
+    public static func renderDetailed(in directory: URL, flattenSingleLayerAlpha: Bool = false) throws -> SceneRenderOutcome {
         func safeURL(_ path: String) throws -> URL {
             guard !path.hasPrefix("/"), !path.contains("\\"), !path.split(separator: "/").contains("..") else {
                 throw PreviewError.unsupportedScene
@@ -231,6 +239,7 @@ public enum ExperimentalPuppetPreview {
             let metadata = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
             let imageWidth = metadata?[kCGImagePropertyPixelWidth] as? Int ?? 0
             let imageHeight = metadata?[kCGImagePropertyPixelHeight] as? Int ?? 0
+            let hasNoAlpha = metadata?[kCGImagePropertyHasAlpha] as? Bool == false
             if abs(origin[0] - CGFloat(w) / 2) < 0.00001,
                abs(origin[1] - CGFloat(h) / 2) < 0.00001,
                abs(size[0] - CGFloat(w)) < 0.00001, abs(size[1] - CGFloat(h)) < 0.00001,
@@ -239,10 +248,11 @@ public enum ExperimentalPuppetPreview {
                layers[0].alpha == 1, layers[0].tint.allSatisfy({ abs($0 - 1) < 0.00001 }),
                (1...8192).contains(imageWidth), (1...8192).contains(imageHeight),
                Int64(imageWidth) * Int64(h) == Int64(imageHeight) * Int64(w),
+               hasNoAlpha || !flattenSingleLayerAlpha,
                object["color"] == nil, object["brightness"] == nil,
                object["colorBlendMode"] == nil,
                object["effects"] == nil || effects?.isEmpty == true {
-                return SceneRenderOutcome(rendered: false, report: report)
+                return SceneRenderOutcome(rendered: false, report: report, originalImage: hasNoAlpha ? texture : nil)
             }
         }
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,

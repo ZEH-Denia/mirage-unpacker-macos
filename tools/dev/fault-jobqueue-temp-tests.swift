@@ -38,25 +38,35 @@ struct JobQueueTempTests {
         settings.openFinderWhenDone = false
         settings.confirmBeforeStart = false
         let log = LogSink(logDirectory: base.appendingPathComponent("logs"))
-        let queue = JobQueue(engineURL: engine, log: log, temporaryBase: base)
+        let queue = JobQueue(engineURL: nil, log: log, temporaryBase: base)
         queue.concurrency = 1
         let jobs = queue.enqueue(items: [item(pkg: pkg)], settings: settings,
                                  imageExportDestination: base.appendingPathComponent("images"))
         guard let job = jobs.first else { check("enqueue", false); exit(1) }
 
+        let firstDirectory = job.outputDirectory
+        for _ in 0..<50 {
+            if job.state.isTerminal { break }
+            await sleep(0.1)
+        }
+        check("first attempt fails without engine", queue.failedCount == 1)
+        check("failure releases temp lease", !FileManager.default.fileExists(atPath: firstDirectory.path))
+
+        queue.engineURL = engine
+        queue.retry(job.id)
+
         var waited = 0.0
-        while Date().timeIntervalSince1970 > 0, waited < 5 {
+        while waited < 5 {
             if let entries = try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path),
                let dir = entries.first {
                 let dirURL = tempRoot.appendingPathComponent(dir)
                 let marker = dirURL.appendingPathComponent(TemporaryOutputs.markerName)
                 let lock = dirURL.appendingPathComponent(TemporaryOutputs.lockName)
-                check("active job has owner marker", FileManager.default.fileExists(atPath: marker.path))
-                check("active job has lock file", FileManager.default.fileExists(atPath: lock.path))
-                if let data = try? Data(contentsOf: marker),
-                   let owner = try? JSONDecoder().decode(TemporaryOutputs.Owner.self, from: data) {
-                    check("owner marker job/instance", owner.jobID != UUID() && owner.pid == getpid())
-                }
+                check("retry uses fresh temp directory", dirURL != firstDirectory && job.outputDirectory.path == dirURL.path)
+                check("retried job has owner marker", FileManager.default.fileExists(atPath: marker.path))
+                check("retried job has lock file", FileManager.default.fileExists(atPath: lock.path))
+                let owner = (try? Data(contentsOf: marker)).flatMap { try? JSONDecoder().decode(TemporaryOutputs.Owner.self, from: $0) }
+                check("owner marker instance", owner?.instanceID == queue.instanceID && owner?.pid == getpid())
                 break
             }
             await sleep(0.1); waited += 0.1

@@ -36,4 +36,8 @@ for i in range(12):
         (folder/'project.json').write_text(json.dumps({'title': '示例场景 12', 'type':'scene','preview':'preview.png'},ensure_ascii=False))
 for directory in ('Images','Extracted','Logs','History','Cache'):
     (root/directory).mkdir(parents=True, exist_ok=True)
+empty = root / 'Incoming' / 'EmptyImageExport'
+empty.mkdir(parents=True, exist_ok=True)
+(empty/'scene.pkg').write_bytes(pkg.build_pkg([('scene.json', b'{"objects":[]}'), ('readme.txt', b'No images')]))
+(empty/'project.json').write_text(json.dumps({'title': '无图片占位', 'type': 'scene'}, ensure_ascii=False))
 print(f'Created 12 synthetic scenes in {root}')

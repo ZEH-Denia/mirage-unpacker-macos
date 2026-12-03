@@ -3,6 +3,25 @@ import Combine
 
 @MainActor
 public final class SettingsStore: ObservableObject {
+    public struct FirstRunChoices {
+        public var libraryRoot: URL
+        public var outputRoot: URL
+        public var imageExportRoot: URL
+        public var exportImagesOnly: Bool
+        public var sceneImageContent: SceneImageContent
+        public var imageConflictPolicy: ImageConflictPolicy
+
+        @MainActor
+        public init(settings: SettingsStore) {
+            libraryRoot = settings.libraryRoot
+            outputRoot = settings.outputRoot
+            imageExportRoot = settings.imageExportRoot
+            exportImagesOnly = settings.exportImagesOnly
+            sceneImageContent = settings.sceneImageContent
+            imageConflictPolicy = settings.imageConflictPolicy
+        }
+    }
+
     @Published public var libraryRoot: URL {
         didSet { defaults.set(libraryRoot.path, forKey: Keys.libraryRoot) }
     }
@@ -52,14 +71,19 @@ public final class SettingsStore: ObservableObject {
         didSet { defaults.set(imageExportRoot.path, forKey: Keys.imageExportRoot) }
     }
 
+    @Published public var sceneImageContent: SceneImageContent {
+        didSet { defaults.set(sceneImageContent.rawValue, forKey: Keys.sceneImageContent) }
+    }
+
     private let defaults: UserDefaults
     @Published public var imageConflictPolicy: ImageConflictPolicy {
-        didSet { defaults.set(imageConflictPolicy.rawValue, forKey: "pkd.imageConflictPolicy") }
+        didSet { defaults.set(imageConflictPolicy.rawValue, forKey: Keys.imageConflictPolicy) }
     }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        imageConflictPolicy = defaults.string(forKey: "pkd.imageConflictPolicy").flatMap(ImageConflictPolicy.init(rawValue:)) ?? .keepBoth
+        imageConflictPolicy = defaults.string(forKey: Keys.imageConflictPolicy).flatMap(ImageConflictPolicy.init(rawValue:)) ?? .keepBoth
+        sceneImageContent = defaults.string(forKey: Keys.sceneImageContent).flatMap(SceneImageContent.init(rawValue:)) ?? .both
 
         let home = FileManager.default.homeDirectoryForCurrentUser
 
@@ -79,6 +103,25 @@ public final class SettingsStore: ObservableObject {
         exportImagesOnly = defaults.object(forKey: Keys.exportImagesOnly) as? Bool ?? false
         imageExportRoot = defaults.string(forKey: Keys.imageExportRoot).map { URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent("Pictures/MirageImages", isDirectory: true)
+    }
+
+    public var hasCompletedFirstRun: Bool { defaults.bool(forKey: Keys.completedFirstRun) }
+
+    public func needsFirstRunGuide(hasUseHistory: Bool = false) -> Bool {
+        guard !hasCompletedFirstRun, !hasUseHistory else { return false }
+        // 已使用旧版的用户保留现有流程。只有实际保存的设置才参与判断。
+        return ![Keys.libraryRoot, Keys.outputRoot, Keys.imageExportRoot, Keys.exportImagesOnly,
+                 Keys.sceneImageContent, Keys.imageConflictPolicy].contains { defaults.object(forKey: $0) != nil }
+    }
+
+    public func completeFirstRun(with choices: FirstRunChoices) {
+        libraryRoot = choices.libraryRoot
+        outputRoot = choices.outputRoot
+        imageExportRoot = choices.imageExportRoot
+        exportImagesOnly = choices.exportImagesOnly
+        sceneImageContent = choices.sceneImageContent
+        imageConflictPolicy = choices.imageConflictPolicy
+        defaults.set(true, forKey: Keys.completedFirstRun)
     }
 
     public func makeRequest(for item: WallpaperItem) -> ExtractRequest? {
@@ -106,5 +149,8 @@ public final class SettingsStore: ObservableObject {
         static let confirmBeforeStart = "pkd.confirmBeforeStart"
         static let exportImagesOnly = "pkd.exportImagesOnly"
         static let imageExportRoot = "pkd.imageExportRoot"
+        static let sceneImageContent = "pkd.sceneImageContent"
+        static let imageConflictPolicy = "pkd.imageConflictPolicy"
+        static let completedFirstRun = "pkd.completedFirstRun"
     }
 }

@@ -1,5 +1,25 @@
 import Foundation
 
+public enum SceneImageContent: String, CaseIterable, Sendable {
+    case complete, parts, both
+
+    public var title: String {
+        switch self {
+        case .complete: return "只导出整图"
+        case .parts: return "只导出散件"
+        case .both: return "两种都导出"
+        }
+    }
+
+    public var actionTitle: String {
+        switch self {
+        case .complete: return "导出场景整图"
+        case .parts: return "导出场景散件"
+        case .both: return "导出整图和散件"
+        }
+    }
+}
+
 public enum ImageConflictPolicy: String, CaseIterable, Sendable {
     case keepBoth, skip, overwrite
     public var title: String {
@@ -49,9 +69,23 @@ public enum ImageExporter {
                               folderName: String,
                               xray: XRayLabelSummary,
                               conflictPolicy: ImageConflictPolicy = .overwrite,
+                              sceneImageContent: SceneImageContent = .both,
+                              sceneImage: URL? = nil,
+                              sceneImageTitle: String? = nil,
                               fileManager: FileManager = .default) -> ImageExportResult {
         let directory = root.appendingPathComponent(folderName, isDirectory: true)
-        var result = ImageExportResult(directory: directory, failures: xray.warnings + xray.missingTextureWarnings)
+        var result = ImageExportResult(directory: directory)
+        var sources: [Source] = []
+        if sceneImageContent != .parts, let sceneImage {
+            let title = OutputLayout.sanitize(sceneImageTitle ?? "")
+            let name = title.isEmpty ? sceneImage.deletingPathExtension().lastPathComponent : title
+            sources.append(Source(url: sceneImage, role: name, isScenePreview: true))
+        }
+        if sceneImageContent != .complete {
+            result.failures = xray.warnings + xray.missingTextureWarnings
+            sources += collectSources(in: workDirectory, xray: xray, fileManager: fileManager, failures: &result.failures)
+        }
+        guard !sources.isEmpty else { return result }
 
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -60,21 +94,31 @@ public enum ImageExporter {
             return result
         }
 
-        let sources = collectSources(in: workDirectory, xray: xray, fileManager: fileManager, failures: &result.failures)
-        guard !sources.isEmpty else { return result }
-
+        let caseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+            .volumeSupportsCaseSensitiveNames ?? false
+        func reservationKey(_ name: String) -> String {
+            caseSensitive ? name : name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+        }
         var reservedNames: Set<String> = []
+        func needsAlternateName(_ name: String, for source: Source) -> Bool {
+            if reservedNames.contains(reservationKey(name)) { return true }
+            let target = directory.appendingPathComponent(name)
+            guard let attributes = try? fileManager.attributesOfItem(atPath: target.path) else { return false }
+            if conflictPolicy == .keepBoth { return true }
+            guard attributes[.type] as? FileAttributeType == .typeRegular,
+                  let isScenePreview = ExportedImage.scenePreviewStatus(at: target) else { return false }
+            return isScenePreview != source.isScenePreview
+        }
         for source in sources {
             let ext = source.url.pathExtension.lowercased()
             let baseName = "\(source.role).\(ext)"
             var fileName = baseName
             var duplicate = 2
-            while reservedNames.contains(fileName) || (conflictPolicy == .keepBoth &&
-                   (try? fileManager.attributesOfItem(atPath: directory.appendingPathComponent(fileName).path)) != nil) {
+            while needsAlternateName(fileName, for: source) {
                 fileName = "\(source.role) (\(duplicate)).\(ext)"
                 duplicate += 1
             }
-            reservedNames.insert(fileName)
+            reservedNames.insert(reservationKey(fileName))
             let target = directory.appendingPathComponent(fileName)
             let existing = try? fileManager.attributesOfItem(atPath: target.path)
             if let existing, conflictPolicy != .keepBoth {
@@ -91,6 +135,7 @@ public enum ImageExporter {
 
             do {
                 try fileManager.copyItem(at: source.url, to: staging)
+                if source.isScenePreview { ExportedImage.markScenePreview(at: staging) }
             } catch {
                 result.failures.append("\(source.url.lastPathComponent)：\(error.localizedDescription)")
                 continue
@@ -130,6 +175,7 @@ public enum ImageExporter {
     private struct Source {
         let url: URL
         let role: String
+        var isScenePreview = false
     }
 
     private static func collectSources(in workDirectory: URL,
@@ -156,13 +202,7 @@ public enum ImageExporter {
                     sources.append(Source(url: url, role: role))
                 }
             }
-            if !sources.isEmpty {
-                let preview = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
-                if fileManager.fileExists(atPath: preview.path) {
-                    sources.insert(Source(url: preview, role: "场景预览-实验"), at: 0)
-                }
-                return sources
-            }
+            if !sources.isEmpty { return sources }
         }
 
         // 2. 没有 X-Ray：取全部转换后的图片（排除预览图），保留原文件名
@@ -173,10 +213,12 @@ public enum ImageExporter {
         )
 
         var sources: [Source] = []
+        let sceneOutput = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
         while let url = enumerator?.nextObject() as? URL {
             let ext = url.pathExtension.lowercased()
             guard imageExtensions.contains(ext) else { continue }
             guard url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
+            guard url.standardizedFileURL != sceneOutput.standardizedFileURL else { continue }
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
 
             sources.append(Source(url: url, role: url.deletingPathExtension().lastPathComponent))

@@ -162,21 +162,29 @@ struct JobRow: View {
                         .font(.caption)
                 }
 
-                if job.report?.verdict.isSuccess == true {
+                if let directory = job.resultDirectory {
                     Button("查看图片") {
-                        model.exportGallery = ExportGalleryRequest(title: job.item.title, directory: job.exportedImages?.directory ?? job.outputDirectory)
+                        model.exportGallery = ExportGalleryRequest(title: job.item.title, directory: directory)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .font(.caption)
-                    .disabled(!job.state.isTerminal)
                     // 这里只做「在 Finder 中定位」，与详情页的「打开输出」区分开
                     Button("在 Finder 中显示") {
-                        model.revealInFinder(job.exportedImages?.directory ?? job.outputDirectory)
+                        model.revealInFinder(directory)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .font(.caption)
+
+                    if job.imageExportDestination == nil, model.canExportSceneImages(for: job.item) {
+                        Button(model.settings.sceneImageContent.actionTitle) {
+                            model.requestExtraction(for: [job.item], imageOnly: true)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .font(.caption)
+                    }
                 }
 
                 Spacer()
@@ -224,7 +232,12 @@ struct JobRow: View {
 
     private func summaryRow(_ report: ExtractReport) -> some View {
         HStack(spacing: PKD.Space.xs) {
-            Text("\(report.outputFileCount) 个文件")
+            if job.imageExportDestination != nil {
+                let count = job.exportedImages.map { $0.files.count + $0.skippedFiles.count } ?? 0
+                Text("\(count) 张可用图片")
+            } else {
+                Text("\(report.outputFileCount) 个文件")
+            }
             if report.entriesSkipped > 0 {
                 Text("跳过 \(report.entriesSkipped)")
             }
