@@ -70,8 +70,8 @@ run_stage() {
     tail -5 "$log" | sed 's/^/     /'
     return 1
   fi
-  if [ -n "$expected" ] && [ -n "$count" ] && [ "$count" != "$expected" ]; then
-    fail "${label}（通过项数与约定不一致：实际 ${count}，约定 ${expected}，见 ${log}）"
+  if [ -n "$expected" ] && [ "$count" != "$expected" ]; then
+    fail "${label}（通过项数与约定不一致：实际 ${count:-缺少计数}，约定 ${expected}，见 ${log}）"
     return 1
   fi
   if [ -n "$count" ]; then pass "${label}（${count} 项断言）"; else pass "$label"; fi
@@ -92,10 +92,10 @@ echo "==> 2 单元测试"
 UNIT_LOG="$LOG_DIR/unit.log"
 if "$SELFTEST" >"$UNIT_LOG" 2>&1; then
   count=$(assertion_count "$UNIT_LOG")
-  if [ -n "$count" ] && [ "$count" != "161" ]; then
-    fail "单测（通过项数与约定不一致：实际 ${count}，约定 161，见 ${UNIT_LOG}）"
+  if [ "$count" != "175" ]; then
+    fail "单测（通过项数与约定不一致：实际 ${count:-缺少计数}，约定 175，见 ${UNIT_LOG}）"
   else
-    pass "单测（${count:-?} 项断言）"
+    pass "单测（${count} 项断言）"
   fi
 else
   fail "单测未通过（见 ${UNIT_LOG}）"
@@ -116,7 +116,7 @@ echo "==> 4 场景合成（渲染/语义/回退）与共享纹理队列"
 FIXTURE="$ROOT/.build/render-fixture"
 rm -rf "$FIXTURE"
 if python3 "$REPO/tools/testdata/make_render_scene.py" "$FIXTURE" >"$LOG_DIR/fixture.log" 2>&1; then
-  run_stage "多层渲染与 puppet 组合" 27 "$LOG_DIR/render.log" "$SELFTEST" --render-fixtures "$FIXTURE"
+  run_stage "多层渲染与 puppet 组合" 28 "$LOG_DIR/render.log" "$SELFTEST" --render-fixtures "$FIXTURE"
   run_stage "场景语义/角度/绑定/回退/骨骼姿态" 132 "$LOG_DIR/semantics.log" "$SELFTEST" --scene-semantics "$FIXTURE"
 else
   fail "合成素材生成失败（见 $LOG_DIR/fixture.log）"
@@ -140,10 +140,10 @@ if [ -n "$BASELINE_DIR" ] && [ -f "$BASELINE_DIR/report.json" ] && command -v py
 fi
 case "$BASELINE_CODE" in
   0)
-    if [ -n "$BASELINE_CHECKS" ] && [ "$BASELINE_CHECKS" != "29" ]; then
-      fail "可重复合成基线（检查数与约定不一致：实际 ${BASELINE_CHECKS}，约定 29）"
+    if [ "$BASELINE_CHECKS" != "29" ]; then
+      fail "可重复合成基线（检查数与约定不一致：实际 ${BASELINE_CHECKS:-缺少计数}，约定 29，见 ${BASELINE_LOG}）"
     else
-      pass "可重复合成基线（${BASELINE_CHECKS:-?} 项检查）"
+      pass "可重复合成基线（${BASELINE_CHECKS} 项检查）"
     fi ;;
   2) unverified "可重复合成基线（前置条件缺失：需要 tools/bin/repkg，见 ${BASELINE_LOG}）" ;;
   *) fail "可重复合成基线（退出码 ${BASELINE_CODE}，见 ${BASELINE_LOG}）" ;;
@@ -176,7 +176,7 @@ else
 fi
 
 echo "==> 7 存储安全（owned/temp 清理、unknown/legacy 只读、重导出不得接管）"
-run_stage "存储安全回归" 175 "$LOG_DIR/storage.log" "$SELFTEST" --storage-safety
+run_stage "存储安全回归" 189 "$LOG_DIR/storage.log" "$SELFTEST" --storage-safety
 
 echo "==> 8 生命周期与并发（必需，可后台运行）"
 if [ "$RETIRED_LIFECYCLE" -eq 1 ]; then
@@ -188,7 +188,7 @@ else
     "进程 supervisor|12|fault-supervisor-tests.sh" \
     "临时目录回收|14|fault-temp-cleanup-tests.sh" \
     "JobQueue 临时租约|7|fault-jobqueue-temp-tests.sh" \
-    "并发生命周期|8|fault-concurrency-tests.sh"; do
+    "并发生命周期|11|fault-concurrency-tests.sh"; do
     IFS='|' read -r label expected script <<<"$spec"
     if [ ! -f "$REPO/tools/dev/$script" ]; then
       fail "$label runner 缺失（tools/dev/${script}）"
@@ -201,7 +201,15 @@ fi
 echo "==> 9 动画纹理"
 run_stage "动画纹理验证" "" "$LOG_DIR/animation.log" bash "$REPO/tools/testdata/verify_animation.sh"
 
-echo "==> 10 场景金标准（独立解析预期）"
+echo "==> 10 RePKG 原子写入（中断和覆盖）"
+if [ -x "$REPKG" ] && command -v python3 >/dev/null 2>&1; then
+  run_stage "RePKG 原子写入" 3 "$LOG_DIR/atomic-output.log" \
+    python3 -E "$REPO/tools/testdata/verify_atomic_outputs.py" "$REPKG"
+else
+  unverified "RePKG 原子写入（缺 repkg 或 python3）"
+fi
+
+echo "==> 11 场景金标准（独立解析预期）"
 if command -v python3 >/dev/null 2>&1; then
   run_stage "场景金标准" 30 "$LOG_DIR/golden.log" \
     python3 "$REPO/tools/testdata/verify_golden.py" "$ROOT/.build/golden-verify"
@@ -209,15 +217,15 @@ else
   unverified "场景金标准（缺 python3）"
 fi
 
-echo "==> 11 证据/测试工具安全策略"
+echo "==> 12 证据/测试工具安全策略"
 if command -v python3 >/dev/null 2>&1; then
   SAFETY_LOG="$LOG_DIR/evidence-tool-safety.log"
   if python3 "$REPO/tools/testdata/test_evidence_tool_safety.py" >"$SAFETY_LOG" 2>&1; then
     RAN=$(grep -oE 'Ran [0-9]+ tests?' "$SAFETY_LOG" | grep -oE '[0-9]+' | tail -1)
-    if [ -n "$RAN" ] && [ "$RAN" != "29" ]; then
-      fail "证据工具安全策略（测试数与约定不一致：实际 ${RAN}，约定 29）"
+    if [ "$RAN" != "29" ]; then
+      fail "证据工具安全策略（测试数与约定不一致：实际 ${RAN:-缺少计数}，约定 29，见 ${SAFETY_LOG}）"
     else
-      pass "证据工具安全策略（${RAN:-?} 项测试）"
+      pass "证据工具安全策略（${RAN} 项测试）"
     fi
   else
     fail "证据工具安全策略（见 ${SAFETY_LOG}）"

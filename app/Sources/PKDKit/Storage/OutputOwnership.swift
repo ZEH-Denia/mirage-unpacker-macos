@@ -135,15 +135,18 @@ public struct OutputOwnershipSnapshot: Sendable {
     /// 导出完成时写下的 legacy 身份绑定。
     public var legacyBindings: [String: LegacyOutputBinding]
     public var loadWarning: String?
+    public var allowsLegacyReview: Bool
 
     public init(recordsByCanonicalPath: [String: OwnedOutputRecord] = [:],
                 legacyCanonicalPaths: Set<String> = [],
                 legacyBindings: [String: LegacyOutputBinding] = [:],
-                loadWarning: String? = nil) {
+                loadWarning: String? = nil,
+                allowsLegacyReview: Bool = true) {
         self.recordsByCanonicalPath = recordsByCanonicalPath
         self.legacyCanonicalPaths = legacyCanonicalPaths
         self.legacyBindings = legacyBindings
         self.loadWarning = loadWarning
+        self.allowsLegacyReview = allowsLegacyReview
     }
 
     public static let empty = OutputOwnershipSnapshot()
@@ -184,6 +187,7 @@ public struct OwnershipPersistence: Sendable {
 /// 兼容读取上一版（`[path: record]` 且无指纹）——那类记录缺少内容指纹，一律按 `unknown` 处理。
 public final class OutputOwnershipStore: @unchecked Sendable {
     public static let defaultFileName = "output-ownership.json"
+    private static let storeVersion = 2
 
     public enum RecordOutcome: Sendable, Equatable {
         case owned(OwnedOutputRecord)
@@ -197,6 +201,9 @@ public final class OutputOwnershipStore: @unchecked Sendable {
     private var owned: [String: OwnedOutputRecord]
     private var legacy: [String: LegacyOutputBinding]
     private var loadWarning: String?
+    private var allowsLegacyReview = true
+    private var preserveStoreFile = false
+    private var lastReadStoreData: Data?
 
     public init(fileURL: URL, persistence: OwnershipPersistence = .live) {
         self.fileURL = fileURL
@@ -225,15 +232,19 @@ public final class OutputOwnershipStore: @unchecked Sendable {
         return legacy[forCanonicalPath]
     }
 
-    /// 生成扫描用快照。`legacyPaths` 是历史记录里的输出路径（仅候选，需 binding 才可清理）。
+    /// 生成归属快照。历史路径只用于筛选可逐项检查的候选目录。
     public func snapshot(legacyPaths: [String],
                          fs: StorageFileSystem = .live) -> OutputOwnershipSnapshot {
         lock.lock()
         let currentOwned = owned
         let currentLegacy = legacy
         let warning = loadWarning
+        let canReview = allowsLegacyReview
+        let expectedData = lastReadStoreData
         lock.unlock()
 
+        let hasQuarantine = FileManager.default.fileExists(atPath: fileURL.appendingPathExtension("corrupt").path)
+        let changedOnDisk = canReview && (hasQuarantine || !storeMatches(expectedData))
         var legacySet = Set<String>()
         for path in legacyPaths where !path.isEmpty {
             legacySet.insert(fs.canonicalPath(URL(fileURLWithPath: path)))
@@ -241,7 +252,8 @@ public final class OutputOwnershipStore: @unchecked Sendable {
         return OutputOwnershipSnapshot(recordsByCanonicalPath: currentOwned,
                                        legacyCanonicalPaths: legacySet,
                                        legacyBindings: currentLegacy,
-                                       loadWarning: warning)
+                                       loadWarning: changedOnDisk ? "归属文件在运行期间变化，旧产物逐项清理已停用" : warning,
+                                       allowsLegacyReview: canReview && !changedOnDisk)
     }
 
     /// 入队时判定目标目录的可信度（必须在导出**之前**调用并保存结果）。
@@ -252,7 +264,8 @@ public final class OutputOwnershipStore: @unchecked Sendable {
                                          existingRecord: OwnedOutputRecord?,
                                          fs: StorageFileSystem = .live) -> ExportEligibility {
         guard FileManager.default.fileExists(atPath: directory.path) else { return .newDirectory }
-        guard let record = existingRecord else { return .untrusted }
+        guard let record = existingRecord,
+              readMarker(in: directory)?.token == record.token else { return .untrusted }
         guard record.fingerprintComplete, !record.contentFingerprint.isEmpty else { return .untrusted }
         guard let identity = fs.identityFull(directory),
               identity.isDirectory,
@@ -305,7 +318,12 @@ public final class OutputOwnershipStore: @unchecked Sendable {
 
         lock.lock()
         let existing = owned[canonical]
+        let mayWrite = !preserveStoreFile
+        let expectedData = lastReadStoreData
         lock.unlock()
+        guard mayWrite, storeMatches(expectedData) else {
+            return .rejected("归属文件不可写入或在运行期间变化，保留现有记录")
+        }
 
         // trustedOwned：入队时验证过的记录必须仍然匹配；newDirectory：不允许同路径已有别的 inode 记录。
         if let existing {
@@ -313,8 +331,10 @@ public final class OutputOwnershipStore: @unchecked Sendable {
                 return .rejected("同名目录已被替换（inode 不一致），保持只读")
             }
         }
-        if eligibility == .trustedOwned, existing == nil {
-            return .rejected("可信归属记录在入队后消失，保持只读")
+        if eligibility == .trustedOwned {
+            guard let existing, Self.readMarker(in: directory)?.token == existing.token else {
+                return .rejected("可信归属记录或标记在入队后变化，保持只读")
+            }
         }
 
         let now = Date()
@@ -368,16 +388,35 @@ public final class OutputOwnershipStore: @unchecked Sendable {
     }
 
     private func loadIfPresent() {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        let fileManager = FileManager.default
+        let corrupt = fileURL.appendingPathExtension("corrupt")
+        if fileManager.fileExists(atPath: corrupt.path) {
+            lock.lock()
+            allowsLegacyReview = false
+            loadWarning = "检测到已隔离的损坏归属记录，旧产物逐项清理已停用"
+            lock.unlock()
+        }
+        guard fileManager.fileExists(atPath: fileURL.path) else { return }
         guard let data = try? Data(contentsOf: fileURL) else {
-            lock.lock(); loadWarning = "归属记录不可读"; lock.unlock()
+            lock.lock()
+            allowsLegacyReview = false
+            preserveStoreFile = true
+            loadWarning = "归属记录不可读，旧产物逐项清理已停用"
+            lock.unlock()
             return
         }
         let decoder = JSONDecoder()
         if let store = try? decoder.decode(StoreFile.self, from: data) {
             lock.lock()
-            owned = store.owned
-            legacy = store.legacy
+            if store.version == Self.storeVersion {
+                owned = store.owned
+                legacy = store.legacy
+                lastReadStoreData = data
+            } else {
+                allowsLegacyReview = false
+                preserveStoreFile = true
+                loadWarning = "归属记录版本不受支持，旧产物逐项清理已停用"
+            }
             lock.unlock()
             return
         }
@@ -397,25 +436,40 @@ public final class OutputOwnershipStore: @unchecked Sendable {
             }
             lock.lock()
             owned = converted
-            loadWarning = "归属记录为旧格式（缺少内容指纹），旧记录按只读处理"
+            lastReadStoreData = data
+            if allowsLegacyReview {
+                loadWarning = "归属记录为旧格式（缺少内容指纹），旧记录按只读处理"
+            }
             lock.unlock()
             return
         }
-        // 损坏：不崩溃、不清空证据，挪到 .corrupt 后按空记录工作。
-        let corrupt = fileURL.appendingPathExtension("corrupt")
-        try? FileManager.default.removeItem(at: corrupt)
-        try? FileManager.default.moveItem(at: fileURL, to: corrupt)
+        // 保留已隔离的证据。重启后只要证据还在，就不能把缺少记录的目录视作旧产物。
+        let quarantined = (try? fileManager.moveItem(at: fileURL, to: corrupt)) != nil
         lock.lock()
-        loadWarning = "归属记录损坏，已隔离为 \(corrupt.lastPathComponent)；本次按无记录处理"
+        allowsLegacyReview = false
+        preserveStoreFile = !quarantined
+        loadWarning = quarantined
+            ? "归属记录损坏，已隔离为 \(corrupt.lastPathComponent)，旧产物逐项清理已停用"
+            : "归属记录损坏，旧产物逐项清理已停用"
         lock.unlock()
+    }
+
+    private func storeMatches(_ expected: Data?) -> Bool {
+        if let current = try? Data(contentsOf: fileURL) {
+            return current == expected
+        }
+        return expected == nil && !FileManager.default.fileExists(atPath: fileURL.path)
     }
 
     /// 写入后回读校验；失败返回 false（调用方必须回滚）。
     private func persistAndVerify(expectedOwned: OwnedOutputRecord?,
                                   expectedLegacy: LegacyOutputBinding?) -> Bool {
         lock.lock()
-        let payload = StoreFile(version: 2, owned: owned, legacy: legacy)
+        let payload = StoreFile(version: Self.storeVersion, owned: owned, legacy: legacy)
+        let mayWrite = !preserveStoreFile
+        let expectedData = lastReadStoreData
         lock.unlock()
+        guard mayWrite, storeMatches(expectedData) else { return false }
 
         do {
             let data = try JSONEncoder().encode(payload)
@@ -423,13 +477,16 @@ public final class OutputOwnershipStore: @unchecked Sendable {
             // 回读校验：必须真的能看到刚写的记录（防止「写入静默失败」仍被当成已记录）
             let readBack = try Data(contentsOf: fileURL)
             let decoded = try JSONDecoder().decode(StoreFile.self, from: readBack)
-            guard decoded.version == 2 else { return false }
+            guard decoded.version == Self.storeVersion else { return false }
             if let expectedOwned {
                 guard decoded.owned[expectedOwned.canonicalPath]?.token == expectedOwned.token else { return false }
             }
             if let expectedLegacy {
                 guard decoded.legacy[expectedLegacy.canonicalPath]?.recordedAt == expectedLegacy.recordedAt else { return false }
             }
+            lock.lock()
+            lastReadStoreData = readBack
+            lock.unlock()
             return true
         } catch {
             return false
@@ -438,9 +495,16 @@ public final class OutputOwnershipStore: @unchecked Sendable {
 
     // MARK: - 标记文件
 
+    static func markerExists(in directory: URL) -> Bool {
+        let marker = directory.appendingPathComponent(OutputMarker.fileName)
+        return (try? FileManager.default.attributesOfItem(atPath: marker.path)) != nil
+    }
+
     public static func readMarker(in directory: URL) -> OutputMarker? {
         let url = directory.appendingPathComponent(OutputMarker.fileName)
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(OutputMarker.self, from: data)
     }
 

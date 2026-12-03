@@ -5,7 +5,7 @@
 #
 # 上游 notscuffed/repkg 只面向 Windows（net472）。本脚本会：
 #   1. 首次运行时 clone 上游到 tools/repkg
-#   2. 应用 tools/repkg-macos.patch（移植到 .NET 8、修复上游问题并限制解包路径）
+#   2. 应用 macOS 兼容性补丁和原子写入补丁
 #   3. 以 self-contained 单文件方式发布到 tools/bin/repkg
 set -euo pipefail
 
@@ -13,7 +13,6 @@ RID="${1:-osx-arm64}"
 TOOLS_DIR="$(cd "$(dirname "$0")" && pwd)"
 SRC_DIR="$TOOLS_DIR/repkg"
 OUT_DIR="$TOOLS_DIR/bin"
-PATCH_FILE="$TOOLS_DIR/repkg-macos.patch"
 UPSTREAM="${REPKG_UPSTREAM:-https://github.com/notscuffed/repkg.git}"
 
 # --- 1. 取源码 -------------------------------------------------------------
@@ -22,18 +21,20 @@ if [ ! -d "$SRC_DIR" ]; then
   git clone --depth 1 "$UPSTREAM" "$SRC_DIR"
 fi
 
-if [ ! -f "$PATCH_FILE" ]; then
-  echo "!! 缺少 macOS 补丁：$PATCH_FILE" >&2
-  exit 1
-elif git -C "$SRC_DIR" apply --ignore-space-change --check "$PATCH_FILE" 2>/dev/null; then
-  echo "==> 应用 macOS 补丁"
-  git -C "$SRC_DIR" apply --ignore-space-change "$PATCH_FILE"
-elif git -C "$SRC_DIR" apply --ignore-space-change --check --reverse "$PATCH_FILE" 2>/dev/null; then
-  echo "==> 补丁已应用过，跳过"
-else
-  echo "!! 补丁无法应用（上游可能已更新）。检查 $PATCH_FILE 后再构建。" >&2
-  exit 1
-fi
+for patch_file in "$TOOLS_DIR/repkg-macos.patch" "$TOOLS_DIR/repkg-atomic-output.patch"; do
+  if [ ! -f "$patch_file" ]; then
+    echo "!! 缺少补丁：$patch_file" >&2
+    exit 1
+  elif git -C "$SRC_DIR" apply --ignore-space-change --check "$patch_file" 2>/dev/null; then
+    echo "==> 应用 $(basename "$patch_file")"
+    git -C "$SRC_DIR" apply --ignore-space-change "$patch_file"
+  elif git -C "$SRC_DIR" apply --ignore-space-change --check --reverse "$patch_file" 2>/dev/null; then
+    echo "==> 已应用 $(basename "$patch_file")"
+  else
+    echo "!! 补丁无法应用（上游可能已更新）。检查 $patch_file 后再构建。" >&2
+    exit 1
+  fi
+done
 
 # --- 2. 定位 .NET SDK -----------------------------------------------------
 DOTNET="${DOTNET:-}"

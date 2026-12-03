@@ -241,6 +241,8 @@ func runRenderFixtureTest(directory: URL) async {
         if case .partial = job.state { check(true, "静态预览应提示实验限制") }
         else { check(false, "错误队列状态：\(job.state.label)") }
         check(job.exportedImages?.files.contains(ExperimentalPuppetPreview.outputName) == true, "队列应导出组合画面")
+        check(job.exportedImages.map { Set(["正常.png", "X-Ray.png"]).isSubset(of: $0.files) } == true,
+              "队列应同时导出正常层和位于子目录的 X-Ray 层")
     } catch { check(false, "多图层渲染：\(error.localizedDescription)") }
 }
 
@@ -1077,6 +1079,34 @@ do {
     check(fm.fileExists(atPath: dir.appendingPathComponent("materials/basetex [正常].jpg").path),
           "重复执行保持幂等")
 
+    try? fm.createDirectory(at: dir.appendingPathComponent("materials/nested/second [X-Ray].png"), withIntermediateDirectories: true)
+    write("materials/nested/first.png", "first")
+    write("materials/nested/second.png", "second")
+    write("materials/nested/second [X-Ray].png/keep.txt", "keep")
+    write("materials/missing.png", "unrelated")
+    try? fm.createDirectory(at: dir.appendingPathComponent("materials/effects/xray"), withIntermediateDirectories: true)
+    write("effects/xray/shared.png", "package root")
+    write("materials/effects/xray/shared.png", "materials root")
+    write("scene.json", """
+    {"objects":[{"image":"models/base.json","effects":[{"file":"effects/xray/effect.json",
+      "passes":[{"textures":["nested/first","materials/nested/second","nested/missing",
+                             "effects/xray/shared","materials/effects/xray/shared"]}]}]}]}
+    """)
+    let nestedSummary = XRayLabeler.label(XRayAnalyzer.analyze(outputDirectory: dir), in: dir)
+    checkEqual(nestedSummary.xrayFiles, ["nested/first [X-Ray].png", "nested/second.png",
+                                        "./effects/xray/shared [X-Ray].png", "effects/xray/shared [X-Ray].png"],
+               "X-Ray 标签保留子目录、保留冲突来源，并区分包根和 materials 根")
+    checkEqual(try? Data(contentsOf: dir.appendingPathComponent("materials/nested/second [X-Ray].png/keep.txt")), Data("keep".utf8), "自动命名不能删除同名目录内容")
+    checkEqual(try? Data(contentsOf: dir.appendingPathComponent("materials/nested/second.png")), Data("second".utf8), "自动命名冲突应保留来源文件")
+    let nestedExport = ImageExporter.export(from: dir, to: dir.appendingPathComponent("export"), folderName: "nested", xray: nestedSummary)
+    checkEqual(nestedExport.files, ["正常.jpg", "X-Ray.png", "X-Ray (2).png", "X-Ray (3).png", "X-Ray (4).png"],
+               "正常层与嵌套 X-Ray 层都应导出")
+    checkEqual(try? Data(contentsOf: nestedExport.directory.appendingPathComponent("X-Ray (3).png")),
+               Data("package root".utf8), "应导出曾支持的包根相对纹理")
+    checkEqual(try? Data(contentsOf: nestedExport.directory.appendingPathComponent("X-Ray (4).png")),
+               Data("materials root".utf8), "显式 materials 相对纹理与包根纹理可同名共存")
+    checkEqual(nestedExport.failures.count, 2, "导出应报告一次重命名冲突和一张缺失纹理")
+
     try? fm.removeItem(at: dir)
 }
 
@@ -1470,10 +1500,40 @@ do {
     let overwritten = ImageExporter.export(from: work, to: root, folderName: "example", xray: XRayLabelSummary(), conflictPolicy: .overwrite)
     checkEqual(overwritten.files, ["image.png"], "覆盖写回原文件名")
     checkEqual(try Data(contentsOf: target), Data("new".utf8), "覆盖应更新文件内容")
-    try fm.createDirectory(at: initial.directory.appendingPathComponent("folder.png"), withIntermediateDirectories: true)
+    let targetFolder = initial.directory.appendingPathComponent("folder.png")
+    try fm.createDirectory(at: targetFolder, withIntermediateDirectories: true)
+    let nestedFile = targetFolder.appendingPathComponent("keep.txt")
+    try Data("keep".utf8).write(to: nestedFile)
     try Data("asset".utf8).write(to: work.appendingPathComponent("folder.png"))
     let invalid = ImageExporter.export(from: work, to: root, folderName: "example", xray: XRayLabelSummary(), conflictPolicy: .skip)
     check(invalid.failures.count == 1, "同名目录不得被当作已保留图片")
+    let targetLink = initial.directory.appendingPathComponent("link.png")
+    let targetDanglingLink = initial.directory.appendingPathComponent("dangling.png")
+    let linkDestination = base.appendingPathComponent("linked.txt")
+    let missingDestination = base.appendingPathComponent("missing.txt")
+    try Data("linked".utf8).write(to: linkDestination)
+    try fm.createSymbolicLink(at: targetLink, withDestinationURL: linkDestination)
+    try fm.createSymbolicLink(at: targetDanglingLink, withDestinationURL: missingDestination)
+    for name in ["link.png", "dangling.png"] { try Data("asset".utf8).write(to: work.appendingPathComponent(name)) }
+    let unsafe = ImageExporter.export(from: work, to: root, folderName: "example", xray: XRayLabelSummary(), conflictPolicy: .overwrite)
+    checkEqual(unsafe.files, ["image.png"], "覆盖只能替换普通文件")
+    checkEqual(unsafe.failures.count, 3, "覆盖应报告目录、软链接和断开的软链接冲突")
+    checkEqual(try? Data(contentsOf: nestedFile), Data("keep".utf8), "覆盖必须保留同名目录内容")
+    checkEqual(try? fm.destinationOfSymbolicLink(atPath: targetLink.path), linkDestination.path, "覆盖必须保留软链接")
+    checkEqual(try? fm.destinationOfSymbolicLink(atPath: targetDanglingLink.path), missingDestination.path, "覆盖必须保留断开的软链接")
+    final class FailingReplaceFileManager: FileManager, @unchecked Sendable {
+        override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+            if srcURL.lastPathComponent.hasPrefix(".pkd-") { throw CocoaError(.fileWriteFileExists) }
+            try super.moveItem(at: srcURL, to: dstURL)
+        }
+    }
+    let failedReplace = ImageExporter.export(from: work, to: root, folderName: "example", xray: XRayLabelSummary(),
+                                             conflictPolicy: .overwrite, fileManager: FailingReplaceFileManager())
+    let backup = try fm.contentsOfDirectory(at: initial.directory, includingPropertiesForKeys: nil)
+        .first { $0.lastPathComponent.hasPrefix(".pkd-backup-") }
+    checkEqual(backup.flatMap { try? Data(contentsOf: $0) }, Data("new".utf8), "恢复失败应保留原图片备份")
+    let backupPath = backup.map { initial.directory.appendingPathComponent($0.lastPathComponent).path }
+    check(backupPath.map { path in failedReplace.failures.contains { $0.contains(path) } } == true, "恢复失败应报告备份位置")
     let suite = "pkd.conflict.test.\(UUID().uuidString)"
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }

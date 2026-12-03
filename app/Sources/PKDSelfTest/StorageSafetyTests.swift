@@ -583,19 +583,94 @@ enum StorageSafetyTests {
         check(!fm.fileExists(atPath: corruptURL.path), "损坏文件应被移走")
         check(fm.fileExists(atPath: corruptURL.appendingPathExtension("corrupt").path), "损坏证据保留")
         let corruptScan = scan(corruptStore)
-        check(corruptScan.items.allSatisfy { !$0.isTrashable || $0.kind == .temporary },
-              "归属文件损坏后除临时目录外全部只读")
+        check(corruptScan.items.allSatisfy {
+            (!$0.isTrashable && !$0.canReviewLegacy) || $0.kind == .temporary
+        }, "归属文件损坏时不提供普通或逐项清理")
+        let reopenedCorruptStore = OutputOwnershipStore(fileURL: corruptURL)
+        check(scan(reopenedCorruptStore).items.allSatisfy { !$0.canReviewLegacy },
+              "重启后隔离的损坏记录仍阻止旧产物清理")
+        let corruptSnapshot = corruptStore.snapshot(legacyPaths: historyPaths, fs: fs)
+        let staleLegacyPlan = StorageScanner.makeLegacyPlan(item: cancelLegacy,
+                                                           roots: [extractCanonical, imageCanonical],
+                                                           ownership: corruptSnapshot, fs: fs)
+        check(staleLegacyPlan.items.isEmpty, "损坏归属记录拒绝根据旧扫描创建逐项计划")
+        let corruptOutcome = StorageScanner.execute(plan: cancelLegacyPlan, fs: fs,
+                                                    currentRoots: [extractCanonical, imageCanonical],
+                                                    ownership: corruptSnapshot)
+        check(corruptOutcome.trashed.isEmpty, "归属记录损坏后拒绝执行先前的逐项计划")
+
+        let changedStoreURL = base.appendingPathComponent("Ownership/changed.json")
+        try? Data(#"{"version":2,"owned":{},"legacy":{}}"#.utf8).write(to: changedStoreURL)
+        let changedStore = OutputOwnershipStore(fileURL: changedStoreURL)
+        checkEqual(item("legacy_review_root_2042", in: scan(changedStore))?.canReviewLegacy, true,
+                   "正常存储可按成功历史识别旧产物")
+        try? Data("damaged after loading".utf8).write(to: changedStoreURL)
+        let changedSnapshot = changedStore.snapshot(legacyPaths: historyPaths, fs: fs)
+        let changedPlan = StorageScanner.makeLegacyPlan(item: rootChangeLegacy,
+                                                        roots: [extractCanonical, imageCanonical],
+                                                        ownership: changedSnapshot, fs: fs)
+        check(changedPlan.items.isEmpty, "应用运行期间归属文件损坏也会阻止逐项清理")
+
+        let futureStoreURL = base.appendingPathComponent("Ownership/future.json")
+        let futureStoreData = Data(#"{"version":99,"owned":{},"legacy":{}}"#.utf8)
+        try? futureStoreData.write(to: futureStoreURL)
+        let futureStore = OutputOwnershipStore(fileURL: futureStoreURL)
+        check(scan(futureStore).items.allSatisfy { !$0.canReviewLegacy },
+              "不支持的归属文件版本停用旧产物清理")
+        futureStore.forget(canonicalPaths: [fs.canonicalPath(ownedDir)])
+        checkEqual(try? Data(contentsOf: futureStoreURL), futureStoreData,
+                   "当前版本保留无法识别的归属文件")
 
         let markerURL = ownedDir.appendingPathComponent(OutputMarker.fileName)
+        let validMarker = try? Data(contentsOf: markerURL)
+        let markedHistory = historyPaths + [ownedDir.path]
+        let missingStore = OutputOwnershipStore(fileURL: base.appendingPathComponent("Ownership/absent.json"))
+        checkEqual(item("owned_2001", in: scan(missingStore, history: markedHistory))?.canReviewLegacy, false,
+                   "带新版标记的产物不得因缺少归属文件而变成旧产物")
+        try? Data("invalid marker".utf8).write(to: markerURL)
+        checkEqual(item("owned_2001", in: scan(store))?.isTrashable, false,
+                   "无法解码目录归属标记时不允许批量清理")
         try? OutputOwnershipStore.writeMarkerFile(
             in: ownedDir,
             marker: OutputMarker(token: "tampered-token", itemID: "2001", recordedAt: Date()))
         checkEqual(item("owned_2001", in: scan(store))?.ownership,
                    OutputOwnershipLevel.unknown, "标记与记录不一致 → 只读")
         try? fm.removeItem(at: markerURL)
-        _ = store.recordAfterExport(directory: ownedDir, itemID: "2001",
-                                    allowedCanonicalRoots: [extractCanonical],
-                                    eligibility: .trustedOwned, fs: fs)
+        checkEqual(item("owned_2001", in: scan(store))?.isTrashable, false,
+                   "缺少目录归属标记时不允许批量清理")
+        checkEqual(OutputOwnershipStore.exportEligibility(
+            directory: ownedDir, existingRecord: store.ownedRecord(forCanonicalPath: fs.canonicalPath(ownedDir)), fs: fs
+        ), .untrusted, "重新导出不恢复缺少标记的目录归属")
+        try? validMarker?.write(to: markerURL)
+
+        let lateMarkerDir = extracted.appendingPathComponent("late_marker_2102", isDirectory: true)
+        try? makeFolder(lateMarkerDir)
+        _ = recordNew(lateMarkerDir, id: "2102", roots: [extractCanonical])
+        if let lateMarkerItem = item("late_marker_2102", in: scan(store)) {
+            let lateMarkerPlan = StorageScanner.makePlan(items: [lateMarkerItem],
+                                                         roots: [extractCanonical], fs: fs)
+            checkEqual(lateMarkerPlan.items.count, 1, "有效标记的目录可以创建计划")
+            let lateMarkerURL = lateMarkerDir.appendingPathComponent(OutputMarker.fileName)
+            let lateMarkerData = try? Data(contentsOf: lateMarkerURL)
+            try? Data("changed marker".utf8).write(to: lateMarkerURL)
+            let outcome = StorageScanner.execute(plan: lateMarkerPlan, fs: fs,
+                                                 currentRoots: [extractCanonical])
+            check(outcome.trashed.isEmpty, "确认前标记损坏时拒绝执行普通清理")
+
+            try? lateMarkerData?.write(to: lateMarkerURL)
+            var changingMarkerFS = fs
+            let identityFull = fs.identityFull
+            changingMarkerFS.identityFull = { url in
+                let identity = identityFull(url)
+                try? Data("changed after fingerprint".utf8).write(to: lateMarkerURL)
+                return identity
+            }
+            let afterFingerprint = StorageScanner.execute(plan: lateMarkerPlan, fs: changingMarkerFS,
+                                                          currentRoots: [extractCanonical])
+            check(afterFingerprint.trashed.isEmpty, "完成指纹计算后仍会复核归属标记")
+        } else {
+            check(false, "缺少确认前标记变更的 fixture")
+        }
 
         let markerFailDir = extracted.appendingPathComponent("marker_fail_2100", isDirectory: true)
         try? makeFolder(markerFailDir)

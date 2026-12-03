@@ -51,7 +51,7 @@ public enum ImageExporter {
                               conflictPolicy: ImageConflictPolicy = .overwrite,
                               fileManager: FileManager = .default) -> ImageExportResult {
         let directory = root.appendingPathComponent(folderName, isDirectory: true)
-        var result = ImageExportResult(directory: directory)
+        var result = ImageExportResult(directory: directory, failures: xray.warnings + xray.missingTextureWarnings)
 
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -60,7 +60,7 @@ public enum ImageExporter {
             return result
         }
 
-        let sources = collectSources(in: workDirectory, xray: xray, fileManager: fileManager)
+        let sources = collectSources(in: workDirectory, xray: xray, fileManager: fileManager, failures: &result.failures)
         guard !sources.isEmpty else { return result }
 
         var reservedNames: Set<String> = []
@@ -69,20 +69,23 @@ public enum ImageExporter {
             let baseName = "\(source.role).\(ext)"
             var fileName = baseName
             var duplicate = 2
-            while reservedNames.contains(fileName) || (conflictPolicy == .keepBoth && fileManager.fileExists(atPath: directory.appendingPathComponent(fileName).path)) {
+            while reservedNames.contains(fileName) || (conflictPolicy == .keepBoth &&
+                   (try? fileManager.attributesOfItem(atPath: directory.appendingPathComponent(fileName).path)) != nil) {
                 fileName = "\(source.role) (\(duplicate)).\(ext)"
                 duplicate += 1
             }
             reservedNames.insert(fileName)
             let target = directory.appendingPathComponent(fileName)
-            if conflictPolicy == .skip, fileManager.fileExists(atPath: target.path) {
-                let values = try? target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
-                if values?.isRegularFile == true, values?.isSymbolicLink != true {
-                    result.skippedFiles.append(fileName)
-                } else {
-                    result.failures.append("无法跳过非普通图片文件：\(fileName)")
+            let existing = try? fileManager.attributesOfItem(atPath: target.path)
+            if let existing, conflictPolicy != .keepBoth {
+                guard existing[.type] as? FileAttributeType == .typeRegular else {
+                    result.failures.append("\(conflictPolicy.title)遇到非普通图片文件：\(fileName)")
+                    continue
                 }
-                continue
+                if conflictPolicy == .skip {
+                    result.skippedFiles.append(fileName)
+                    continue
+                }
             }
             let staging = directory.appendingPathComponent(".pkd-export-\(UUID().uuidString)")
 
@@ -94,27 +97,30 @@ public enum ImageExporter {
             }
 
             var backup: URL?
-            if fileManager.fileExists(atPath: target.path) {
-                let backupURL = directory.appendingPathComponent(".pkd-backup-\(UUID().uuidString)")
-                do {
+            do {
+                if conflictPolicy == .overwrite, existing != nil {
+                    let backupURL = directory.appendingPathComponent(".pkd-backup-\(UUID().uuidString)")
                     try fileManager.moveItem(at: target, to: backupURL)
                     backup = backupURL
-                } catch {
-                    try? fileManager.removeItem(at: staging)
-                    result.failures.append("无法替换 \(target.lastPathComponent)：\(error.localizedDescription)")
-                    continue
+                    // 复制期间目标可能已被替换。将移走的非普通文件恢复原位。
+                    let attributes = try fileManager.attributesOfItem(atPath: backupURL.path)
+                    guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                        throw CocoaError(.fileWriteFileExists)
+                    }
                 }
-            }
-
-            do {
                 try fileManager.moveItem(at: staging, to: target)
                 if let backup { try? fileManager.removeItem(at: backup) }
                 result.files.append(target.lastPathComponent)
             } catch {
-                if let backup { try? fileManager.moveItem(at: backup, to: target) }
-                try? fileManager.removeItem(at: staging)
                 result.failures.append("无法写入 \(target.lastPathComponent)：\(error.localizedDescription)")
-                continue
+                if let backup {
+                    do {
+                        try fileManager.moveItem(at: backup, to: target)
+                    } catch {
+                        result.failures.append("无法恢复 \(fileName)：\(error.localizedDescription)。备份保留于 \(backup.path)")
+                    }
+                }
+                try? fileManager.removeItem(at: staging)
             }
         }
 
@@ -128,22 +134,26 @@ public enum ImageExporter {
 
     private static func collectSources(in workDirectory: URL,
                                        xray: XRayLabelSummary,
-                                       fileManager: FileManager) -> [Source] {
-        let materials = workDirectory.appendingPathComponent("materials", isDirectory: true)
-
+                                       fileManager: FileManager,
+                                       failures: inout [String]) -> [Source] {
         // 1. 有 X-Ray：只取那两层
         if !xray.cleanFiles.isEmpty || !xray.xrayFiles.isEmpty {
             var sources: [Source] = []
-            for name in xray.cleanFiles {
-                let url = materials.appendingPathComponent(name)
-                if fileManager.fileExists(atPath: url.path) {
-                    sources.append(Source(url: url, role: "正常"))
-                }
-            }
-            for name in xray.xrayFiles {
-                let url = materials.appendingPathComponent(name)
-                if fileManager.fileExists(atPath: url.path) {
-                    sources.append(Source(url: url, role: "X-Ray"))
+            let materials = safePackageRelativeURL("materials", in: workDirectory)
+            for (paths, role) in [(xray.cleanFiles, "正常"), (xray.xrayFiles, "X-Ray")] {
+                for path in paths {
+                    let url = if let rootPath = xray.packageRootPaths[path] {
+                        safePackageRelativeURL(rootPath, in: workDirectory)
+                    } else {
+                        materials.flatMap { safePackageRelativeURL(path, in: $0) }
+                    }
+                    guard let url,
+                          let attributes = try? fileManager.attributesOfItem(atPath: url.path),
+                          attributes[.type] as? FileAttributeType == .typeRegular else {
+                        failures.append("未找到\(role)层纹理：\(path)")
+                        continue
+                    }
+                    sources.append(Source(url: url, role: role))
                 }
             }
             if !sources.isEmpty {

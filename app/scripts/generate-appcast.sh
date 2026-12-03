@@ -23,18 +23,19 @@ if [ ! -f "$ARCHIVE" ]; then
 fi
 
 TEMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TEMP_DIR"' EXIT
+STAGED_FEED=""
+trap 'rm -rf "$TEMP_DIR"; if [ -n "$STAGED_FEED" ]; then rm -f "$STAGED_FEED"; fi' EXIT
 cp "$ARCHIVE" "$TEMP_DIR/"
 
 DOWNLOAD_PREFIX="https://github.com/ZEH-Denia/mirage-unpacker-macos/releases/download/$TAG/"
 "$SPARKLE_TOOL" --download-url-prefix "$DOWNLOAD_PREFIX" "$TEMP_DIR"
 
-if [ ! -s "$TEMP_DIR/appcast.xml" ]; then
-  echo "Sparkle 没有生成 appcast.xml" >&2
-  exit 1
-fi
+/usr/bin/swift "$ROOT/scripts/verify-appcast.swift" "$ROOT/Resources/Info.plist.template" \
+  "$TEMP_DIR/appcast.xml" "$ARCHIVE" "$VERSION" "$DOWNLOAD_PREFIX$(basename "$ARCHIVE")"
 
 mkdir -p "$REPO/updates"
-cp "$TEMP_DIR/appcast.xml" "$REPO/updates/appcast.xml"
+STAGED_FEED="$(mktemp "$REPO/updates/.appcast.XXXXXX")"
+install -m 644 "$TEMP_DIR/appcast.xml" "$STAGED_FEED"
+mv -f "$STAGED_FEED" "$REPO/updates/appcast.xml"
 echo "已生成并签名：$REPO/updates/appcast.xml"
 echo "发布 DMG 后，将此文件推送到 main 以部署 GitHub Pages 更新 feed。"

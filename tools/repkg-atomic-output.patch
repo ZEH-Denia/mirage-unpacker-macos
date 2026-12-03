@@ -1,0 +1,51 @@
+diff --git a/RePKG/Command/Extract.cs b/RePKG/Command/Extract.cs
+index 8fccb4f..a0dff51 100644
+--- a/RePKG/Command/Extract.cs
++++ b/RePKG/Command/Extract.cs
+@@ -128,3 +128,3 @@ namespace RePKG.Command
+                     var jsonInfo = _texJsonInfoGenerator.GenerateInfo(tex);
+-                    File.WriteAllText($"{filePath}.tex-json", jsonInfo);
++                    WriteOutput($"{filePath}.tex-json", true, temp => File.WriteAllText(temp, jsonInfo));
+                 }
+@@ -184,3 +184,3 @@ namespace RePKG.Command
+                     var jsonInfo = _texJsonInfoGenerator.GenerateInfo(tex);
+-                    File.WriteAllText($"{filePath}.tex-json", jsonInfo);
++                    WriteOutput($"{filePath}.tex-json", true, temp => File.WriteAllText(temp, jsonInfo));
+                 }
+@@ -252,3 +252,3 @@ namespace RePKG.Command
+                 {
+-                    File.Copy(file.FullName, outputPath, true);
++                    WriteOutput(outputPath, _options.Overwrite, temp => File.Copy(file.FullName, temp));
+                     Console.WriteLine($"* Copying: {file.FullName}");
+@@ -305,3 +305,3 @@ namespace RePKG.Command
+
+-                File.WriteAllBytes(filePath, entry.Bytes);
++                WriteOutput(filePath, _options.Overwrite, temp => File.WriteAllBytes(temp, entry.Bytes));
+             }
+@@ -321,3 +321,3 @@ namespace RePKG.Command
+                 var jsonInfo = _texJsonInfoGenerator.GenerateInfo(tex);
+-                File.WriteAllText($"{filePathWithoutExtension}.tex-json", jsonInfo);
++                WriteOutput($"{filePathWithoutExtension}.tex-json", true, temp => File.WriteAllText(temp, jsonInfo));
+             }
+@@ -445,3 +445,20 @@ namespace RePKG.Command
+
+-            File.WriteAllBytes(outputPath, resultImage.Bytes);
++            WriteOutput(outputPath, overwrite, temp => File.WriteAllBytes(temp, resultImage.Bytes));
++        }
++
++        private static void WriteOutput(string outputPath, bool overwrite, Action<string> write)
++        {
++            var directory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
++            var temporaryPath = Path.Combine(directory, $".pkd-repkg-{Guid.NewGuid():N}");
++            try
++            {
++                write(temporaryPath);
++                // Publish the finished file on the same volume. A process death during
++                // writing can leave the temporary file, but never a partial final file.
++                File.Move(temporaryPath, outputPath, overwrite);
++            }
++            finally
++            {
++                File.Delete(temporaryPath);
++            }
+         }

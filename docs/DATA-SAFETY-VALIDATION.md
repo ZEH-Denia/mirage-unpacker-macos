@@ -22,7 +22,7 @@
 
 | 等级 | 含义 | 清理权限 |
 |---|---|---|
-| `owned` | 应用私有记录（路径 + 设备 + inode + **完整内容指纹**）全部匹配 | 可进入清理计划 |
+| `owned` | 应用私有记录（路径、设备、inode、**完整内容指纹**）与目录标记全部匹配 | 可进入清理计划 |
 | `legacy` | 旧记录/历史候选：展示来源；若同时命中 PKD 成功历史且安全，可经**独立逐项入口**检查清理 | 不参与普通计划/全选；仅逐项显式操作 |
 | `temporary` | 系统临时目录下带 `PKD-extract-` 前缀的应用残留（需完整指纹） | 可清理（非用户导出目录） |
 | `unknown` | 未命中成功历史的预存目录、被替换、混入用户文件、根范围过大、符号链接等 | **只读**（安全根下命中成功历史的这类旧目录会显示为 legacy，仅逐项入口） |
@@ -83,10 +83,10 @@ canonical/inode 变化跳过；大小写不同路径去重最多一个进入计�
 针对「PKD 成功历史记录过、但没有 output-ownership 记录/标记」的旧目录（典型：升级前导出的图片目录）：
 
 - **入口可见**：存储页每一行直接显示「查看并清理旧产物…」按钮（同时保留右键入口），不要求用户先发现右键。
-- **资格**：必须是当前**安全**解包/图片输出根下的**普通直接子目录**、PKD 成功历史命中、没有新版归属记录（避免绕过被篡改/内容不符的 owned 校验）、非符号链接、能建立**完整内容指纹**；陌生目录（无历史）、不安全根、链接、被替换、记录异常一律不可用。
+- **资格**：必须是当前**安全**解包/图片输出根下的**普通直接子目录**、PKD 成功历史命中、没有新版归属记录或目录标记、非符号链接、能建立**完整内容指纹**；陌生目录（无历史）、不安全根、链接、被替换一律不可用。归属数据不可读、损坏或仍有隔离副本时，旧产物逐项入口保持停用。
 - **不改变归属**：逐项检查不登记 owned、不写 `.pkd-output.json`、不把该目录变成普通可清理项；不会出现在「全选」、批量计划或任何后台/自动回收中。
 - **一次一个**：`makeLegacyPlan(item:roots:ownership:)` 只接受用户主动选中的单个目录；复用现有确认面板，面板明确「旧产物没有新版文件归属证据、可能包含你自己加入的文件」、完整路径、大小与文件数。
-- **执行前再校验**：计划生成与执行各再核对一次内容指纹/设备 inode/根边界/符号链接/重复项；确认期间目录变化、根配置变化、出现新归属记录或改为链接都拒绝；最终只调用 `trashItem`（移入废纸篓）。
+- **执行前再校验**：计划生成与执行各再核对一次内容指纹/设备 inode/根边界/符号链接/重复项；确认期间目录变化、根配置变化、归属证据或成功历史变化，以及改为链接都会拒绝；最终只调用 `trashItem`（移入废纸篓）。
 - **审计一致**：request/confirmed/item_result/completed 走同一 `CleanupAuditLog`，`note` 标明 `mode=legacyReview`（`CleanupPlan.Mode.rawValue`）。
 
 ## 3. 本轮反例验证结果（真实隔离 fixture）
@@ -115,8 +115,8 @@ fixture 在 `app/.build/storage-safety-<时间戳>/fixture`，`trash` 注入为 
 |---|---|---|
 | 构建（Debug） | `cd app && swift build --disable-sandbox` | 通过 |
 | 构建（Release） | `cd app && swift build -c release --disable-sandbox` | 通过 |
-| 既有自测 | `./.build/debug/pkd-selftest` | 通过（161 项断言） |
-| 存储安全隔离回归 | `bash tools/dev/verify-storage-safety.sh` | 通过（175 项断言） |
+| 既有自测 | `./.build/debug/pkd-selftest` | 通过（175 项断言） |
+| 存储安全隔离回归 | `bash tools/dev/verify-storage-safety.sh` | 通过（189 项断言） |
 
 ## 5. 集成清单（必须接线）
 
@@ -128,7 +128,7 @@ fixture 在 `app/.build/storage-safety-<时间戳>/fixture`，`trash` 注入为 
   导出成功后按快照调用 `recordAfterExport(..., eligibility:)`。**无需 JobQueue 新接口**。
 - 若将来希望由导出侧提供逐文件 manifest（以允许「预存目录内新导出文件」独立可清理），需要新增导出结果文件清单接口；
   该能力实现前，预存目录不进入普通/批量清理；命中成功历史且安全时仅可经逐项入口显式清理。
-- `main.swift` 的 `--storage-safety` 入口已接线（verify.sh 使用）；`verify.sh` 中存储安全回归的期望断言数已同步为 **175**。
+- `main.swift` 的 `--storage-safety` 入口已接线（verify.sh 使用）；`verify.sh` 中存储安全回归的期望断言数已同步为 **189**。
 - 必须接线（若尚未）：`main.swift` 参数解析前加
   ```swift
   if CommandLine.arguments.contains("--storage-safety") {
@@ -136,7 +136,7 @@ fixture 在 `app/.build/storage-safety-<时间戳>/fixture`，`trash` 注入为 
   }
   ```
   建议 `verify.sh` 追加 `./.build/debug/pkd-selftest --storage-safety` 并计入 `FAILED`。
-- 验收顺序：Debug build → `pkd-selftest`(161) → `--storage-safety`(175) → Release build → 前台清单。
+- 验收顺序：Debug build → `pkd-selftest`(175) → `--storage-safety`(189) → Release build → 前台清单。
 
 ## 6. 前台交互验收（待补，本轮未执行、不声称通过）
 

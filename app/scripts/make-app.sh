@@ -89,7 +89,8 @@ codesign --force --sign - --identifier com.zeh.pkd "$APP"
 xattr -cr "$APP" || true
 
 echo "==> 验证"
-codesign --verify --deep --strict "$APP" && echo "签名校验通过"
+codesign --verify --deep --strict "$APP"
+echo "签名校验通过"
 otool -L "$APP/Contents/MacOS/PKD" | rg -q 'Sparkle.framework/Versions/.*/Sparkle' || {
   echo "PKD 可执行文件未链接到内嵌的 Sparkle.framework" >&2
   exit 1

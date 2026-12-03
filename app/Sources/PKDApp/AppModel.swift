@@ -132,8 +132,6 @@ final class AppModel: ObservableObject {
     /// 本次导出目标目录的「导出前是否已存在」快照：只有导出前不存在的目录才登记为 owned，
     /// 已存在的目录只登记 legacy 身份绑定（避免把用户预存目录接管为可清理产物）。
     private var pendingExportTargets: [UUID: (url: URL, eligibility: ExportEligibility)] = [:]
-    /// 最近一次存储扫描使用的归属快照：逐项检查旧产物时用于确认「没有新的归属记录」。
-    private var storageOwnershipSnapshot: OutputOwnershipSnapshot = .empty
     /// 日志检查器的控制器放在这里，菜单栏「清空日志」才能拿到它
     let logController = LogController()
 
@@ -976,6 +974,10 @@ final class AppModel: ObservableObject {
         items.map { StorageScanner.auditItem($0) }
     }
 
+    private var storageHistoryPaths: [String] {
+        history.entries.values.map(\.outputPath)
+    }
+
     func refreshStorage() {
         guard !isScanningStorage else { return }
         isScanningStorage = true
@@ -983,9 +985,8 @@ final class AppModel: ObservableObject {
         let extractRoot = settings.outputRoot
         let imageRoot = settings.imageExportRoot
         // 输出目录被改过时，旧产物不在当前根目录下，靠历史记录把它们捞出来
-        let historyPaths = history.entries.values.map { $0.outputPath }
+        let historyPaths = storageHistoryPaths
         let ownership = ownershipStore.snapshot(legacyPaths: historyPaths)
-        self.storageOwnershipSnapshot = ownership
 
         Task { [weak self] in
             let scanned = await Task.detached(priority: .userInitiated) {
@@ -1045,7 +1046,7 @@ final class AppModel: ObservableObject {
         }
         let plan = StorageScanner.makeLegacyPlan(item: item,
                                                  roots: storageRoots(),
-                                                 ownership: storageOwnershipSnapshot)
+                                                 ownership: ownershipStore.snapshot(legacyPaths: storageHistoryPaths))
         cleanupAudit.record(.request,
                             planID: plan.id,
                             items: auditItems(plan.items),
@@ -1097,7 +1098,7 @@ final class AppModel: ObservableObject {
         let outcome = StorageScanner.execute(plan: plan,
                                               audit: cleanupAudit,
                                               currentRoots: storageRoots(),
-                                              ownership: storageOwnershipSnapshot)
+                                              ownership: ownershipStore.snapshot(legacyPaths: storageHistoryPaths))
 
         let trashedPaths = Set(outcome.trashed.map {
             $0.identity?.canonicalPath ?? StorageScanner.canonicalPath($0.url)

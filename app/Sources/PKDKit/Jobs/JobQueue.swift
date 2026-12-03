@@ -235,11 +235,7 @@ public final class JobQueue: ObservableObject {
         }
 
         guard job.state != .cancelling else {
-            job.state = .cancelled
-            job.endedAt = Date()
-            logSink.append(jobID: jobID, text: "读取包信息阶段已取消", kind: .marker)
-            logSink.close(jobID: jobID)
-            onFinished?(job)
+            finishCancellation(job, message: "读取包信息阶段已取消")
             return
         }
 
@@ -250,6 +246,7 @@ public final class JobQueue: ObservableObject {
             let report = await session.extract(
                 extractionRequest,
                 expected: expected,
+                verifySkippedEntries: attempt > 0,
                 onEvent: { event in
                     logSink.append(jobID: jobID, text: JobQueue.describe(event), kind: JobQueue.kind(for: event))
                 },
@@ -258,10 +255,14 @@ public final class JobQueue: ObservableObject {
                 }
             )
 
-            let cancellationRequested = job.state == .cancelling
+            if job.state == .cancelling {
+                job.progress = box.latest
+                finishCancellation(job, message: "解包已取消")
+                return
+            }
 
             // 崩溃类失败自动重试一次
-            if !cancellationRequested, attempt == 0, case .failed(let failure) = report.verdict,
+            if attempt == 0, case .failed(let failure) = report.verdict,
                failure == .crashed || failure == .missingDoneSentinel {
                 attempt += 1
                 logSink.append(jobID: jobID, text: "首次失败（\(report.failureMessage)），自动重试一次…", kind: .warning)
@@ -272,96 +273,98 @@ public final class JobQueue: ObservableObject {
             job.progress = box.latest
             job.warnings.append(contentsOf: report.warnings)
             var previewIncomplete = false
+            var xrayWarnings: [String] = []
 
-            // X-Ray 图层分离：识别正常层 / X-Ray 层并给导出的图片加上可读后缀
+            if report.verdict.isSuccess, needsSceneCheck {
+                logSink.append(jobID: jobID, text: "正在渲染实验性静态预览…", kind: .marker)
+                let workDirectory = job.request.outputDirectory
+                let task = Task.detached(priority: .userInitiated) { () -> PreviewResult in
+                    do {
+                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory)
+                        return outcome.rendered ? .rendered(outcome.report) : .notNeeded
+                    } catch {
+                        return .failed(error.localizedDescription)
+                    }
+                }
+                previewTasks[jobID] = task
+                let result = await task.value
+                previewTasks[jobID] = nil
+                if job.state == .cancelling {
+                    finishCancellation(job, message: "场景预览已取消")
+                    return
+                }
+                let warning: String?
+                switch result {
+                case .rendered(let report):
+                    warning = "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
+                case .notNeeded: warning = nil
+                case .failed(let error): warning = "实验性场景预览未完成：\(error)；已保留可导出的素材"
+                }
+                if let warning {
+                    previewIncomplete = true
+                    job.warnings.append(warning)
+                    logSink.append(jobID: jobID, text: warning, kind: .warning)
+                }
+            }
+
+            // 渲染使用场景 JSON 中的原始纹理文件名，完成后再分离和重命名 X-Ray 图片。
             if report.verdict.isSuccess {
                 let layers = XRayAnalyzer.analyze(outputDirectory: job.request.outputDirectory)
+                let summary = XRayLabeler.label(layers, in: job.request.outputDirectory)
+                job.xray = summary
                 if !layers.isEmpty {
-                    let summary = XRayLabeler.label(layers, in: job.request.outputDirectory)
-                    job.xray = summary
                     logSink.append(
                         jobID: jobID,
                         text: "X-Ray 图层已分离：\(summary.shortDescription ?? "已识别 \(layers.count) 处")",
                         kind: .marker
                     )
-                }
-            }
-
-            // 仅导出图片模式：把图片复制到目标目录，随后删除临时解包目录
-            if let destination = job.imageExportDestination {
-                if report.verdict.isSuccess {
-                    if needsSceneCheck {
-                        logSink.append(jobID: jobID, text: "正在渲染实验性静态预览…", kind: .marker)
-                        let workDirectory = job.request.outputDirectory
-                        let task = Task.detached(priority: .userInitiated) { () -> PreviewResult in
-                            do {
-                                let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory)
-                                return outcome.rendered ? .rendered(outcome.report) : .notNeeded
-                            }
-                            catch { return .failed(error.localizedDescription) }
+                    if job.imageExportDestination == nil {
+                        xrayWarnings = summary.warnings
+                        if extractionRequest.convertTextures, !extractionRequest.flatten {
+                            xrayWarnings += summary.missingTextureWarnings
                         }
-                        previewTasks[jobID] = task
-                        let result = await task.value
-                        previewTasks[jobID] = nil
-                        if job.state == .cancelling {
-                            job.state = .cancelled
-                            job.endedAt = Date()
-                            logSink.append(jobID: jobID, text: "场景预览已取消", kind: .marker)
-                            logSink.close(jobID: jobID)
-                            onFinished?(job)
-                            return
-                        }
-                        let warning: String?
-                        switch result {
-                        case .rendered(let report):
-                            warning = "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
-                        case .notNeeded: warning = nil
-                        case .failed(let error): warning = "实验性场景预览未完成：\(error)；已保留可导出的素材"
-                        }
-                        if let warning {
-                            previewIncomplete = true
-                            job.warnings.append(warning)
+                        job.warnings.append(contentsOf: xrayWarnings)
+                        for warning in xrayWarnings {
                             logSink.append(jobID: jobID, text: warning, kind: .warning)
                         }
                     }
-                    let folderName = OutputLayout.folderName(for: job.item)
-                    let result = ImageExporter.export(
-                        from: job.request.outputDirectory,
-                        to: destination,
-                        folderName: folderName,
-                        xray: job.xray,
-                        conflictPolicy: job.imageConflictPolicy
-                    )
-                    job.exportedImages = result
+                }
+            }
 
-                    if result.isEmpty {
-                        let warning = result.failures.isEmpty
-                            ? "未找到可导出的图片"
-                            : "图片导出失败：\(result.failures.joined(separator: "；"))"
+            if report.verdict.isSuccess, let destination = job.imageExportDestination {
+                let folderName = OutputLayout.folderName(for: job.item)
+                let result = ImageExporter.export(
+                    from: job.request.outputDirectory,
+                    to: destination,
+                    folderName: folderName,
+                    xray: job.xray,
+                    conflictPolicy: job.imageConflictPolicy
+                )
+                job.exportedImages = result
+
+                if result.isEmpty {
+                    let warning = result.failures.isEmpty
+                        ? "未找到可导出的图片"
+                        : "图片导出失败：\(result.failures.joined(separator: "；"))"
+                    job.warnings.append(warning)
+                    logSink.append(jobID: jobID, text: "警告：\(warning)", kind: .warning)
+                } else {
+                    logSink.append(
+                        jobID: jobID,
+                        text: "新增 \(result.files.count) 张，跳过 \(result.skippedFiles.count) 张 → \(folderName)/：\(result.summary)",
+                        kind: .marker
+                    )
+                    if !result.failures.isEmpty {
+                        let warning = "部分图片导出失败：\(result.failures.joined(separator: "；"))"
                         job.warnings.append(warning)
                         logSink.append(jobID: jobID, text: "警告：\(warning)", kind: .warning)
-                    } else {
-                        logSink.append(
-                            jobID: jobID,
-                            text: "新增 \(result.files.count) 张，跳过 \(result.skippedFiles.count) 张 → \(folderName)/：\(result.summary)",
-                            kind: .marker
-                        )
-                        if !result.failures.isEmpty {
-                            let warning = "部分图片导出失败：\(result.failures.joined(separator: "；"))"
-                            job.warnings.append(warning)
-                            logSink.append(jobID: jobID, text: "警告：\(warning)", kind: .warning)
-                        }
                     }
-                }
-
-                if let temp = job.temporaryOutput {
-                    try? FileManager.default.removeItem(at: temp)
                 }
             }
 
             switch report.verdict {
             case .success:
-                if previewIncomplete {
+                if previewIncomplete || !xrayWarnings.isEmpty {
                     job.state = .partial(warningCount: max(1, job.warnings.count))
                 } else if job.imageExportDestination != nil && (job.exportedImages?.isEmpty ?? true) {
                     job.state = .partial(warningCount: max(1, job.warnings.count))
@@ -393,6 +396,15 @@ public final class JobQueue: ObservableObject {
             onFinished?(job)
             return
         }
+    }
+
+    private func finishCancellation(_ job: ExtractJob, message: String) {
+        job.state = .cancelled
+        job.report = nil
+        job.endedAt = Date()
+        log.append(jobID: job.id, text: message, kind: .marker)
+        log.close(jobID: job.id)
+        onFinished?(job)
     }
 
     nonisolated private static func describe(_ event: RepkgEvent) -> String {

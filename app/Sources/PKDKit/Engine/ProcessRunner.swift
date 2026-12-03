@@ -117,25 +117,24 @@ public final class RealProcessRunner: ProcessRunning, @unchecked Sendable {
         let ioQueue = DispatchQueue(label: "pkd.repkg.io", qos: .userInitiated, attributes: .concurrent)
 
         let startedAt = Date()
-        do {
-            try process.run()
-        } catch {
-            clearProcess()
-            throw error
-        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            // 先注册退出回调，确保短命进程退出后也能收到通知。
+            process.terminationHandler = { _ in continuation.resume() }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                clearProcess()
+                continuation.resume(throwing: error)
+                return
+            }
 
-        // 必须在 run() 之后**立刻**并发起两个读循环，否则子进程写满 pipe 缓冲会死锁
-        ioQueue.async(group: group) {
-            Self.readLoop(outPipe.fileHandleForReading, isStdout: true, box: box, onLine: onStdoutLine)
-        }
-        ioQueue.async(group: group) {
-            Self.readLoop(errPipe.fileHandleForReading, isStdout: false, box: box, onLine: onStderrLine)
-        }
-
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global(qos: .userInitiated).async {
-                process.waitUntilExit()
-                continuation.resume()
+            // 启动后立即读取两路管道，避免子进程写满缓冲区。
+            ioQueue.async(group: group) {
+                Self.readLoop(outPipe.fileHandleForReading, isStdout: true, box: box, onLine: onStdoutLine)
+            }
+            ioQueue.async(group: group) {
+                Self.readLoop(errPipe.fileHandleForReading, isStdout: false, box: box, onLine: onStderrLine)
             }
         }
 
