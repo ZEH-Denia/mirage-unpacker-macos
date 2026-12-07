@@ -25,7 +25,10 @@ fi
 TEMP_DIR="$(mktemp -d)"
 STAGED_FEED=""
 trap 'rm -rf "$TEMP_DIR"; if [ -n "$STAGED_FEED" ]; then rm -f "$STAGED_FEED"; fi' EXIT
+# 只将已核对摘要和内容的副本交给 Sparkle，检查失败时保持现有更新源不变。
 cp "$ARCHIVE" "$TEMP_DIR/"
+python3 "$REPO/scripts/privacy/guard.py" dmg "$TEMP_DIR/$(basename "$ARCHIVE")" \
+  --sha256-file "$ARCHIVE.sha256"
 
 DOWNLOAD_PREFIX="https://github.com/ZEH-Denia/mirage-unpacker-macos/releases/download/$TAG/"
 "$SPARKLE_TOOL" --download-url-prefix "$DOWNLOAD_PREFIX" "$TEMP_DIR"

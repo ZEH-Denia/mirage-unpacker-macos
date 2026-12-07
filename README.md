@@ -84,16 +84,34 @@ cd mirage-unpacker-macos
 - [存储清理与数据保护](docs/DATA-SAFETY-VALIDATION.md)
 - [应用内更新验证](docs/UPDATE-FAILURE-VALIDATION.md)
 
-发布时先更新 `VERSION`，再在装有 Sparkle 签名私钥的 Mac 上运行以下命令。
+### 推送与发布前的隐私检查
+
+首次克隆后，在仓库根目录执行 `python3 scripts/privacy/guard.py setup`，为当前仓库启用推送钩子并准备固定版本的 Gitleaks。推送前会检查即将提交的 Git 内容。GitHub Actions 也在每次分支推送、拉取请求和手动触发时检查。新截图、动图和视频需人工逐帧或分段复核，确认没有账号、通知或个人目录。要复核当前文件及清理基线之后的提交，可执行 `python3 scripts/privacy/guard.py git --head "$(git rev-parse HEAD)"`。
+
+准备新版本时先更新 `VERSION`，在 Mac 上构建并打包。打包脚本会验证代码签名、生成 SHA-256 校验文件，再扫描只读挂载的最终 DMG。检查失败时会保留上一次通过检查的产物，请先处理失败原因，避免误传旧包。
 
 ```bash
 release_version=$(cat VERSION)
+tag="v$release_version"
+name="Mirage-Unpacker-for-macOS-$release_version.dmg"
 (cd app && PKD_VERSION="$release_version" PKD_BUILD="$release_version" ./scripts/make-app.sh)
 (cd app && ./scripts/package-release.sh "$release_version")
-(cd app && ./scripts/generate-appcast.sh "$release_version" "v$release_version")
 ```
 
-先上传 DMG 到对应 GitHub Release，再提交 `updates/appcast.xml`。GitHub Actions 会把签名后的更新源部署到 GitHub Pages。Sparkle 私钥保存在发布者的登录钥匙串中。
+获得发布授权后，把 `app/dist/` 下本次生成的 DMG 和同名 `.dmg.sha256` 文件一起上传至对应版本的 GitHub Release 草稿。使用已登录的 GitHub CLI 将草稿中的两个文件下载到空目录，并用本地构建时保存的校验值核对。任一步失败就停止发布，重新构建并复核。
+
+```bash
+(
+  set -eu
+  check_dir=$(mktemp -d)
+  trap 'rm -rf "$check_dir"' EXIT
+  gh release download "$tag" --pattern "$name" --pattern "$name.sha256" --dir "$check_dir"
+  cmp "app/dist/$name.sha256" "$check_dir/$name.sha256"
+  python3 scripts/privacy/guard.py dmg "$check_dir/$name" --sha256-file "app/dist/$name.sha256"
+)
+```
+
+确认草稿核验通过后，在保存 Sparkle 私钥的 Mac 上运行 `(cd app && ./scripts/generate-appcast.sh "$release_version" "$tag")`。脚本会对待签名副本再次检查内容和摘要，并验证更新源与 DMG 的签名。公开发布后，确认正式下载地址可用、下载文件与本地 SHA-256 一致，再提交 `updates/appcast.xml` 部署到 GitHub Pages。已发布版本的安装包不能原地替换，修订后应使用新版本。
 
 </details>
 
