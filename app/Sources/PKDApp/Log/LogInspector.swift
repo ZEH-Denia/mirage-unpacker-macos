@@ -7,6 +7,7 @@ import PKDKit
 struct LogInspector: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var accessibility: AccessibilitySettings
+    @EnvironmentObject private var appearance: AppearanceSettings
 
     /// 控制器挂在 AppModel 上，菜单栏「清空日志」才能拿到同一实例
     private var controller: LogController { model.logController }
@@ -14,7 +15,10 @@ struct LogInspector: View {
     private let ticker = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        LogTextView(controller: controller, opaque: accessibility.reduceTransparency)
+        LogTextView(
+            controller: controller,
+            opaque: accessibility.reduceTransparency || accessibility.increaseContrast || appearance.effectiveGlassMode == .off
+        )
             .overlay {
                 if !controller.hasContent {
                     ContentUnavailableView {
@@ -41,16 +45,26 @@ final class LogController: ObservableObject {
     private var lineCount = 0
     /// 检查器折叠时 textView 为 nil，此时先缓存；展开后回放，避免日志出现空洞
     private var backlog: [LogSink.Line] = []
+    private var cachedReferenceText: String?
 
     /// 是否已有内容（用于空状态提示）
     @Published private(set) var hasContent = false
 
+    /// The reference inspector reads the same bounded display buffer as the native view.
+    var referenceText: String {
+        if let cachedReferenceText { return cachedReferenceText }
+        let text = textView?.string ?? backlog.map(\.text).joined(separator: "\n")
+        cachedReferenceText = text
+        return text
+    }
+
     private static let defaultAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-        .foregroundColor: NSColor.labelColor,
+        .foregroundColor: NSColor(PKD.Palette.ink),
     ]
 
     func attach(_ textView: NSTextView) {
+        cachedReferenceText = nil
         self.textView = textView
         guard !backlog.isEmpty else { return }
         let pending = backlog
@@ -59,6 +73,8 @@ final class LogController: ObservableObject {
     }
 
     func append(_ lines: [LogSink.Line]) {
+        guard !lines.isEmpty else { return }
+        cachedReferenceText = nil
         guard textView?.textStorage != nil else {
             backlog.append(contentsOf: lines)
             if backlog.count > 6000 {
@@ -73,6 +89,7 @@ final class LogController: ObservableObject {
     func clear() {
         textView?.textStorage?.setAttributedString(NSAttributedString())
         backlog.removeAll()
+        cachedReferenceText = nil
         lineCount = 0
         hasContent = false
     }
@@ -98,11 +115,11 @@ final class LogController: ObservableObject {
         case .stdout:
             break
         case .stderr:
-            attributes[.foregroundColor] = NSColor.systemRed
+            attributes[.font] = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
         case .warning:
-            attributes[.foregroundColor] = NSColor.systemOrange
+            attributes[.foregroundColor] = NSColor(PKD.Palette.accent)
         case .marker:
-            attributes[.foregroundColor] = NSColor.controlAccentColor
+            attributes[.foregroundColor] = NSColor(PKD.Palette.accent)
             attributes[.font] = NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
         }
         return attributes

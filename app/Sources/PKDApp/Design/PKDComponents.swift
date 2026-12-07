@@ -23,6 +23,145 @@ struct AdaptiveLabelStyle: LabelStyle {
 
 // MARK: - 窗口配置
 
+/// 让应用画布延伸至 AppKit 标题栏。
+struct PKDWindowChrome: NSViewRepresentable {
+    var compactToolbar = false
+    var hidesTitle = false
+
+    func makeNSView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.compactToolbar = compactToolbar
+        view.hidesTitle = hidesTitle
+        return view
+    }
+
+    func updateNSView(_ nsView: Anchor, context: Context) {
+        guard nsView.compactToolbar != compactToolbar || nsView.hidesTitle != hidesTitle else { return }
+        nsView.compactToolbar = compactToolbar
+        nsView.hidesTitle = hidesTitle
+        nsView.scheduleConfiguration()
+    }
+
+    final class Anchor: NSView {
+        var compactToolbar = false
+        var hidesTitle = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            scheduleConfiguration()
+        }
+
+        func scheduleConfiguration() {
+            DispatchQueue.main.async { [weak self] in
+                self?.configureWindow()
+            }
+        }
+
+        private func configureWindow() {
+            guard let window else { return }
+            if !window.styleMask.contains(.fullSizeContentView) {
+                window.styleMask.insert(.fullSizeContentView)
+            }
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.titleVisibility = hidesTitle ? .hidden : .visible
+            window.toolbarStyle = compactToolbar ? .unifiedCompact : .automatic
+            window.backgroundColor = NSColor(PKD.Palette.windowTop)
+        }
+    }
+}
+
+/// 供较短的选择组使用，使文字在浅色和深色选中状态下都有明确对比度。
+struct PKDChoicePicker<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [Value]
+    let label: (Value) -> String
+    var showsTitle = true
+
+    @Environment(\.colorScheme) private var colorScheme
+    @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
+    @FocusState private var focusedOption: Value?
+
+    private var usesLightGlass: Bool {
+        colorScheme == .light && appearance.effectiveGlassMode != .off
+            && !accessibility.reduceTransparency && !accessibility.increaseContrast
+    }
+
+    var body: some View {
+        Group {
+            if showsTitle {
+                LabeledContent(title) { choices }
+            } else {
+                choices
+            }
+        }
+        .accessibilityRepresentation {
+            Picker(title, selection: $selection) {
+                ForEach(options, id: \.self) { Text(label($0)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private var choices: some View {
+        HStack(spacing: PKD.Space.xxs) {
+            ForEach(options, id: \.self) { option in
+                let selected = selection == option
+                Button {
+                    selection = option
+                } label: {
+                    Text(label(option))
+                        .font(.callout.weight(selected ? .semibold : .medium))
+                        .foregroundStyle(selected && !usesLightGlass
+                                         ? (colorScheme == .dark ? .black : .white) : PKD.Palette.ink)
+                        .padding(.horizontal, PKD.Space.xs)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .background {
+                            if selected {
+                                if usesLightGlass {
+                                    Capsule()
+                                        .fill(appearance.accentColor.opacity(0.08))
+                                        .pkdGlass(in: Capsule(), interactive: true, clear: true)
+                                        .overlay {
+                                            Capsule().strokeBorder(appearance.accentColor.opacity(0.68))
+                                        }
+                                        .allowsHitTesting(false)
+                                } else {
+                                    Capsule().fill(appearance.accentColor)
+                                }
+                            }
+                        }
+                        .contentShape(Capsule())
+                        .overlay {
+                            if focusedOption == option {
+                                Capsule().strokeBorder(PKD.Palette.ink, lineWidth: 2).allowsHitTesting(false)
+                            }
+                        }
+                }
+                .buttonStyle(.plain)
+                .focused($focusedOption, equals: option)
+                .onKeyPress(.leftArrow) { step(from: option, by: -1) }
+                .onKeyPress(.rightArrow) { step(from: option, by: 1) }
+            }
+        }
+        .padding(3)
+        .background(PKD.Palette.accent.opacity(usesLightGlass ? 0.025 : 0.10), in: Capsule())
+        .overlay { Capsule().strokeBorder(PKD.Palette.hairline).allowsHitTesting(false) }
+    }
+
+    private func step(from option: Value, by offset: Int) -> KeyPress.Result {
+        guard let index = options.firstIndex(of: option) else { return .ignored }
+        let indexAfterStep = index + offset
+        guard options.indices.contains(indexAfterStep) else { return .handled }
+        let next = options[indexAfterStep]
+        selection = next
+        focusedOption = next
+        return .handled
+    }
+}
+
 /// 设置窗口内容最小尺寸；若 `pkd.debug.windowWidth` 存在则按该宽度启动（用于截图回归）。
 ///
 /// 直接设 `contentMinSize` 而不是只依赖 `.windowResizability(.contentMinSize)`：
@@ -170,11 +309,12 @@ struct PageHeader<Accessory: View>: View {
         HStack(alignment: .center, spacing: PKD.Space.s) {
             VStack(alignment: .leading, spacing: PKD.Space.xxs) {
                 Text(title)
-                    .font(titleFont.weight(.bold))
+                    .font(titleFont.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
 
                 Text(subtitle)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
             }
 
             Spacer(minLength: PKD.Space.s)
@@ -182,8 +322,11 @@ struct PageHeader<Accessory: View>: View {
             accessory
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, PKD.Layout.pageInset)
-        .padding(.top, PKD.Space.l)
+        .padding(.horizontal, PKD.Layout.libraryInset)
+        .padding(.vertical, PKD.Space.s)
+        .pkdWorkspacePanel()
+        .padding(.horizontal, PKD.Layout.libraryInset)
+        .padding(.top, PKD.Space.xs)
         .padding(.bottom, PKD.Space.s)
     }
 }
@@ -212,14 +355,14 @@ struct NoticeBar: View {
                     .font(.callout.weight(.semibold))
                 Text(detail)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, PKD.Layout.pageInset)
         .padding(.vertical, PKD.Space.xs)
-        .background(color.opacity(0.12))
+        .background(PKD.Palette.controlFill)
         .overlay(alignment: .bottom) { Divider() }
     }
 }
@@ -239,12 +382,12 @@ struct SidebarStatus: View {
             }
             Text(text)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
             Spacer(minLength: 0)
             if let detail {
                 Text(detail)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(PKD.Palette.tertiary)
             }
         }
         .padding(.horizontal, PKD.Layout.pageInset)
@@ -267,10 +410,11 @@ struct StatusTag: View {
             if let symbol {
                 Image(systemName: symbol)
                     .font(.caption2)
+                    .foregroundStyle(tint)
             }
             Text(text)
                 .font(.caption)
+                .foregroundStyle(PKD.Palette.secondary)
         }
-        .foregroundStyle(tint)
     }
 }

@@ -266,6 +266,8 @@ public enum StorageContentFingerprint {
                                entryLimit: Int = entryLimit,
                                fileManager: FileManager = .default) -> Result? {
         let rootPath = url.standardizedFileURL.path
+        let rootPrefix = rootPath + "/"
+        let rootPrefixLength = rootPath.count + 1
         guard let enumerator = fileManager.enumerator(
             at: url,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey,
@@ -289,7 +291,7 @@ public enum StorageContentFingerprint {
                 break
             }
             let path = child.standardizedFileURL.path
-            let relative = path.hasPrefix(rootPath + "/") ? String(path.dropFirst(rootPath.count + 1)) : name
+            let relative = path.hasPrefix(rootPrefix) ? String(path.dropFirst(rootPrefixLength)) : name
             let values = try? child.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey,
                                                              .isDirectoryKey, .isSymbolicLinkKey])
             let size = Int64(values?.fileSize ?? 0)
@@ -300,11 +302,18 @@ public enum StorageContentFingerprint {
 
         entries.sort()
         var hasher = SHA256()
-        hasher.update(data: Data("pkd-content-v1|\(entries.count)|\(complete ? 1 : 0)\n".utf8))
+        let batchSize = 32 * 1024
+        var buffer = Array("pkd-content-v1|\(entries.count)|\(complete ? 1 : 0)\n".utf8)
+        buffer.reserveCapacity(batchSize)
         for entry in entries {
-            hasher.update(data: Data(entry.utf8))
-            hasher.update(data: Data([0x0A]))
+            buffer.append(contentsOf: entry.utf8)
+            buffer.append(0x0A)
+            if buffer.count >= batchSize {
+                buffer.withUnsafeBytes { hasher.update(bufferPointer: $0) }
+                buffer.removeAll(keepingCapacity: true)
+            }
         }
+        buffer.withUnsafeBytes { hasher.update(bufferPointer: $0) }
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return Result(hash: digest, complete: complete, entryCount: entries.count)
     }

@@ -13,14 +13,14 @@ struct LibraryFilterBar: View {
                     .disabled(model.filter == .recent)
 
                 Toggle(isOn: $model.onlyXRay) {
-                    Label("仅看 X-Ray", systemImage: "eye")
+                    Label("仅看 X-Ray", systemImage: model.onlyXRay ? "eye.fill" : "eye")
                         .font(.callout.weight(.medium))
                         .padding(.horizontal, PKD.Control.hPadding)
                         .frame(height: PKD.Control.height)
                         .background {
-                            if model.onlyXRay { Capsule().fill(Color.accentColor.opacity(0.19)) }
+                            if model.onlyXRay { Capsule().fill(PKD.Palette.accent.opacity(0.10)) }
                         }
-                        .pkdGlass(in: Capsule(), interactive: true)
+                        .pkdGlass(in: Capsule(), interactive: true, clear: true)
                         .contentShape(Capsule())
                 }
                 .toggleStyle(.button)
@@ -30,14 +30,13 @@ struct LibraryFilterBar: View {
                 Spacer(minLength: 0)
                 densityButton
             }
-            .pkdGlassGroup()
 
             if model.onlyXRay {
                 xrayScanNotice
             }
         }
-        .padding(.horizontal, PKD.Layout.pageInset)
-        .padding(.bottom, PKD.Space.m)
+        .padding(.horizontal, PKD.Layout.libraryInset)
+        .padding(.vertical, PKD.Space.xs)
     }
 
     @ViewBuilder
@@ -45,14 +44,14 @@ struct LibraryFilterBar: View {
         switch model.engineStatus {
         case .missing, .broken:
             Text("暂时无法检查 X-Ray 壁纸。")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(PKD.Palette.secondary)
         case .unknown, .ok:
             if model.isScanning || model.xrayStatus.values.contains(where: XRayFilter.pending.matches) {
                 Label("正在检查 X-Ray 壁纸…", systemImage: "hourglass")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(PKD.Palette.secondary)
             } else if model.xrayStatus.values.contains(where: XRayFilter.failed.matches) {
                 Text("部分壁纸无法检查，已显示可识别的结果。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(PKD.Palette.secondary)
             }
         }
     }
@@ -81,7 +80,7 @@ struct LibraryFilterBar: View {
         .fixedSize()
         .padding(.horizontal, PKD.Control.hPadding)
         .frame(height: PKD.Control.height)
-        .pkdGlass(in: Capsule(), interactive: true)
+        .pkdGlass(in: Capsule(), interactive: true, clear: true)
         .help("排序方式（会记住，下次启动沿用）")
     }
 
@@ -94,7 +93,7 @@ struct LibraryFilterBar: View {
                 .labelStyle(.iconOnly)
                 .font(.system(size: 14, weight: .medium))
                 .frame(width: PKD.Control.height, height: PKD.Control.height)
-                .pkdGlass(in: Circle(), interactive: true)
+                .pkdGlass(in: Circle(), interactive: true, clear: true)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)

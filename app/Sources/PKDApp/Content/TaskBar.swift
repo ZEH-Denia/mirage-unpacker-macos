@@ -19,24 +19,24 @@ struct TaskBar: View {
                 Spacer(minLength: 0)
 
                 if isLibrary {
-                    exportControls
-                }
-
-                if !activeJobs.isEmpty {
+                    exportButton
+                } else {
                     Button("取消") { model.queue.cancelAll() }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
+                        .pkdPillButton()
+                        .controlSize(.regular)
                         .accessibilityLabel("取消全部任务")
+                    queueButton
                 }
-
-                queueButton
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)
             .frame(height: 58)
             .frame(maxWidth: 668)
-            .pkdGlass(in: Capsule())
+            .background {
+                // 压低下层图片和标题的干扰，让操作栏保持清晰。
+                Capsule().fill(PKD.Palette.card.opacity(0.84)).allowsHitTesting(false)
+            }
+            .pkdGlass(in: Capsule(), clear: true)
             .padding(.horizontal, PKD.Layout.pageInset)
             .padding(.top, PKD.Space.xs)
             .padding(.bottom, PKD.Space.s)
@@ -49,7 +49,7 @@ struct TaskBar: View {
         return HStack(spacing: PKD.Space.xs) {
             Image(systemName: "photo.stack")
                 .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(Color.accentColor)
+                .foregroundStyle(PKD.Palette.accent)
                 .frame(width: 30)
                 .accessibilityHidden(true)
 
@@ -58,7 +58,7 @@ struct TaskBar: View {
                     Text(item.title)
                     Text("已选 1 张壁纸")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PKD.Palette.secondary)
                 } else {
                     Text(count == 0 ? "选择壁纸后即可导出" : "已选 \(count) 张壁纸")
                 }
@@ -68,36 +68,14 @@ struct TaskBar: View {
         }
     }
 
-    private var exportControls: some View {
+    private var exportButton: some View {
         let count = model.extractableSelection.count
         let action = model.extractionActionTitle
-        return HStack(spacing: 4) {
-            Button(count == 0 ? action : "\(action) · \(count) 项") {
-                model.requestExtraction()
-            }
-            .buttonStyle(PKDPillStyle(prominent: true))
-            .help("执行默认操作（⌘↩）")
-
-            Menu {
-                ForEach(SceneImageContent.allCases, id: \.self) { content in
-                    Button(content.actionTitle) {
-                        model.requestExtraction(imageOnly: true, sceneImageContent: content)
-                    }
-                }
-                Divider()
-                Button("完整解包") { model.requestExtraction(imageOnly: false) }
-            } label: {
-                Label("选择本次导出方式", systemImage: "chevron.down")
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .frame(width: 34, height: 34)
-            .background(PKD.Palette.controlFill, in: Circle())
-            .help("选择本次导出方式")
+        return Button(count == 0 ? action : "\(action) · \(count) 项") {
+            model.requestExtraction()
         }
+        .pkdPillButton(prominent: true)
+        .help("执行默认操作（⌘↩）")
         .fixedSize()
         .disabled(count == 0)
     }
@@ -109,8 +87,8 @@ struct TaskBar: View {
             Label("查看队列", systemImage: "tray.full")
                 .labelStyle(.iconOnly)
                 .font(.system(size: 15, weight: .medium))
-                .frame(width: 34, height: 34)
-                .background(PKD.Palette.controlFill, in: Circle())
+                .frame(width: PKD.Control.height, height: PKD.Control.height)
+                .pkdGlass(in: Circle(), interactive: true, clear: true)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -131,7 +109,7 @@ private struct TaskProgress: View {
                     .font(.callout.weight(.semibold))
                 Text(job.item.title)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
                     .lineLimit(1)
             }
         }
@@ -144,7 +122,7 @@ private struct TaskProgress: View {
                 Circle().strokeBorder(PKD.Palette.hairline, lineWidth: 3)
                 Circle()
                     .trim(from: 0, to: max(0.02, fraction))
-                    .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .stroke(PKD.Palette.accent, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
             .frame(width: 22, height: 22)

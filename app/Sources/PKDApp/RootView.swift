@@ -6,8 +6,14 @@ struct RootView: View {
     @EnvironmentObject private var appearance: AppearanceSettings
     @EnvironmentObject private var accessibility: AccessibilitySettings
     @Environment(\.openSettings) private var openSettings
+    @State private var referenceUnavailable = false
 
-    var body: some View {
+    private var referenceURL: URL? {
+        guard !referenceUnavailable else { return nil }
+        return ReferenceLibraryView.entryURL(appearance: appearance, accessibility: accessibility)
+    }
+
+    private var nativeWorkspace: some View {
         NavigationSplitView(columnVisibility: columnBinding) {
             NavigationSidebar()
                 .navigationSplitViewColumnWidth(
@@ -18,7 +24,11 @@ struct RootView: View {
         } detail: {
             ContentColumn()
                 .navigationSplitViewColumnWidth(min: PKD.Size.contentMin, ideal: 760)
-                .background { PKDCanvas() }
+                .background {
+                    PKDCanvas()
+                        .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
+                        .padding(PKD.Space.xxs)
+                }
                 .inspector(isPresented: inspectorBinding) {
                     InspectorPanel()
                         .inspectorColumnWidth(
@@ -32,6 +42,31 @@ struct RootView: View {
         .tint(appearance.accentColor)
         .toolbar { toolbarContent }
         .toolbarBackground(.hidden, for: .windowToolbar)
+    }
+
+    var body: some View {
+        Group {
+            if let indexURL = referenceURL {
+                ReferenceLibraryView(indexURL: indexURL, openSettings: { openSettings() },
+                                     onFailure: { referenceUnavailable = true })
+                    .ignoresSafeArea(edges: .top)
+                    .toolbar {
+                        ToolbarItem(placement: .principal) {
+                            Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+                        }
+                    }
+                    .toolbarBackground(.hidden, for: .windowToolbar)
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard model.nav.isLibrary else { return false }
+                        model.importWallpapers(urls)
+                        return !urls.isEmpty
+                    } isTargeted: {
+                        model.isDropTargeted = $0
+                    }
+            } else {
+                nativeWorkspace
+            }
+        }
         .background { PKDCanvas().ignoresSafeArea(edges: .top) }
         .frame(minWidth: PKD.Size.windowMinWidth, minHeight: PKD.Size.windowMinHeight)
         .background(
@@ -42,7 +77,9 @@ struct RootView: View {
         )
         .background(WindowScrollStyler())
         .sheet(item: $model.exportGallery) { request in
-            ExportGallery(request: request) { model.exportGallery = nil }
+            ReferencePane(surface: .gallery, galleryRequest: request, closeGallery: { model.exportGallery = nil }) {
+                ExportGallery(request: request) { model.exportGallery = nil }
+            }
         }
         .task {
             // 冒烟钩子：pkd.debug.settings=1 时自动打开设置窗口，供截图回归
@@ -59,7 +96,7 @@ struct RootView: View {
         }
         // 窄窗详情使用可点击遮罩，点击详情以外的区域即可返回素材库。
         .overlay {
-            if model.isDetailSheetPresented {
+            if referenceURL == nil, model.isDetailSheetPresented {
                 compactDetailOverlay
             }
         }
@@ -77,7 +114,7 @@ struct RootView: View {
             }
         } message: {
             if let request = model.pendingConfirm {
-                Text(confirmMessage(request))
+                Text(model.exportConfirmationMessage(request))
             }
         }
         .alert("提示", isPresented: alertBinding) {
@@ -97,28 +134,29 @@ struct RootView: View {
 
                 VStack(spacing: 0) {
                     HStack {
+                        Text("壁纸详情")
+                            .font(.callout.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer()
                         Button {
                             model.isDetailSheetPresented = false
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(PKD.Palette.secondary)
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.cancelAction)
                         .help("关闭详情")
                         .accessibilityLabel("关闭详情")
-                        Spacer()
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.top, 10)
+                    .padding(.horizontal, PKD.Layout.libraryInset)
+                    .padding(.vertical, PKD.Space.s)
 
-                    DetailInspector()
+                    DetailInspector(showsHeading: false)
                 }
                 .frame(width: min(420, max(0, geometry.size.width - 32)),
                        height: min(620, max(0, geometry.size.height - 32)))
-                .background(Color(nsColor: .windowBackgroundColor),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .pkdWorkspacePanel()
                 .shadow(color: .black.opacity(0.25), radius: 18, y: 8)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,29 +176,36 @@ struct RootView: View {
         }
 
         ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: PKD.Space.xxs) {
+            HStack(spacing: PKD.Space.xs) {
+                moreMenu
+                    .pkdGlass(in: Circle(), interactive: true, clear: true)
+
                 Button {
                     model.refreshCurrentContext()
                 } label: {
                     toolbarIcon("刷新", symbol: "arrow.clockwise")
+                        .pkdGlass(in: Circle(), interactive: true, clear: true)
                 }
                 .buttonStyle(.plain)
                 .help("刷新当前页面（⌘R）")
                 .disabled(model.isScanning || model.isScanningStorage)
-
-                moreMenu
             }
-            .padding(.horizontal, PKD.Space.xxs)
-            .pkdGlass(in: Capsule())
         }
 
         if case .library = model.nav {
+            ToolbarItem(placement: .primaryAction) {
+                Button("多选") { model.isMultiSelecting.toggle() }
+                    .pkdPillButton(prominent: model.isMultiSelecting)
+                    .controlSize(.regular)
+                    .help(model.isMultiSelecting ? "退出多选" : "开启多选")
+                    .accessibilityAddTraits(model.isMultiSelecting ? .isSelected : [])
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button {
                     model.toggleInspector()
                 } label: {
                     toolbarIcon("详情", symbol: "sidebar.trailing")
-                        .pkdGlass(in: Circle(), interactive: true)
+                        .pkdGlass(in: Circle(), interactive: true, clear: true)
                 }
                 .buttonStyle(.plain)
                 .help("打开或关闭壁纸详情（⌥⌘L）")
@@ -173,7 +218,7 @@ struct RootView: View {
         Label(title, systemImage: symbol)
             .labelStyle(.iconOnly)
             .font(.system(size: 14, weight: .medium))
-            .frame(width: 30, height: 30)
+            .frame(width: PKD.Control.height, height: PKD.Control.height)
             .contentShape(Circle())
     }
 
@@ -222,6 +267,16 @@ struct RootView: View {
                 }
                 .disabled(model.focusedItem == nil || model.history.entry(for: model.focusedItem?.id ?? "") == nil)
 
+                Menu("选择本次导出方式") {
+                    Button("完整解包") { model.requestExtraction(imageOnly: false) }
+                    ForEach(SceneImageContent.allCases, id: \.self) { content in
+                        Button(content.actionTitle) {
+                            model.requestExtraction(imageOnly: true, sceneImageContent: content)
+                        }
+                    }
+                }
+                .disabled(model.extractableSelection.isEmpty || model.pendingConfirm != nil)
+
             case .queue:
                 Button {
                     model.queue.retryAllFailed()
@@ -255,7 +310,7 @@ struct RootView: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .frame(width: 30, height: 30)
+        .frame(width: PKD.Control.height, height: PKD.Control.height)
         .accessibilityLabel("更多")
         .help("更多操作")
     }
@@ -280,14 +335,14 @@ struct RootView: View {
 
     private var confirmBinding: Binding<Bool> {
         Binding(
-            get: { model.pendingConfirm != nil },
+            get: { referenceURL == nil && model.pendingConfirm != nil },
             set: { if !$0 { model.pendingConfirm = nil } }
         )
     }
 
     private var alertBinding: Binding<Bool> {
         Binding(
-            get: { model.alertMessage != nil },
+            get: { referenceURL == nil && model.alertMessage != nil },
             set: { if !$0 { model.alertMessage = nil } }
         )
     }
@@ -297,16 +352,19 @@ struct RootView: View {
         return request.actionTitle
     }
 
-    private func confirmMessage(_ request: AppModel.ConfirmRequest) -> String {
+}
+
+extension AppModel {
+    func exportConfirmationMessage(_ request: ConfirmRequest) -> String {
         let count = request.items.count
         let estimate = ByteCountFormatter.string(fromByteCount: request.estimateBytes, countStyle: .file)
-        let folder = request.imageOnly ? model.settings.imageExportRoot : model.settings.outputRoot
+        let folder = request.imageOnly ? settings.imageExportRoot : settings.outputRoot
         var lines = [
             request.imageOnly ? "将从 \(count) 张壁纸保存图片。" : "将完整保存 \(count) 张壁纸的文件。",
             "保存到「\(FileManager.default.displayName(atPath: folder.path))」"
         ]
         if request.imageOnly {
-            lines.append("遇到同名图片时：\(model.settings.imageConflictPolicy.title)")
+            lines.append("遇到同名图片时：\(settings.imageConflictPolicy.title)")
         } else {
             lines.append("预计占用 \(estimate)")
         }
@@ -396,26 +454,6 @@ private struct ContentColumn: View {
             )
         case .unknown, .ok:
             EmptyView()
-        }
-    }
-}
-
-private struct PKDCanvas: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @EnvironmentObject private var accessibility: AccessibilitySettings
-
-    var body: some View {
-        if accessibility.reduceTransparency || accessibility.increaseContrast {
-            PKD.Palette.canvas
-        } else {
-            let dark = colorScheme == .dark
-            LinearGradient(
-                colors: dark
-                    ? [Color(red: 0.115, green: 0.175, blue: 0.175), Color(red: 0.062, green: 0.081, blue: 0.108)]
-                    : [Color(red: 0.90, green: 0.95, blue: 0.93), Color(red: 0.96, green: 0.972, blue: 0.985)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
         }
     }
 }

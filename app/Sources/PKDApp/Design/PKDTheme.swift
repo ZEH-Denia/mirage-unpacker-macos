@@ -14,6 +14,7 @@ import AppKit
 /// | 等宽 11pt                       | 日志                  | 保留（11pt ≥ 10pt，合理例外）  |
 enum PKD {
     enum Radius {
+        static let panel: CGFloat = 18
         static let card: CGFloat = 14
     }
 
@@ -35,24 +36,25 @@ enum PKD {
 
     enum Layout {
         static let pageInset: CGFloat = 24
+        static let libraryInset: CGFloat = 16
     }
 
     enum Size {
         static let thumb: CGFloat = 40
         /// 网格卡片最小 / 最大宽度（配合 LazyVGrid 的 adaptive 列）
-        static let gridMin: CGFloat = 190
+        static let gridMin: CGFloat = 185
         static let gridMax: CGFloat = 260
         /// 页头里搜索框的最大宽度
-        static let searchWidth: CGFloat = 300
+        static let searchWidth: CGFloat = 220
         static let heroWide: CGFloat = 300
         static let heroMedium: CGFloat = 240
         static let heroNarrow: CGFloat = 180
         static let sidebarMin: CGFloat = 200
-        static let sidebarIdeal: CGFloat = 220
+        static let sidebarIdeal: CGFloat = 224
         static let sidebarMax: CGFloat = 260
         static let contentMin: CGFloat = 520
         static let inspectorMin: CGFloat = 260
-        static let inspectorIdeal: CGFloat = 340
+        static let inspectorIdeal: CGFloat = 288
         static let inspectorMax: CGFloat = 560
         static let windowMinWidth: CGFloat = 640
         static let windowMinHeight: CGFloat = 520
@@ -72,16 +74,55 @@ enum PKD {
         static let sidebarRestore: CGFloat = 820
     }
 
-    /// 全部走语义色，深浅色自动适配；不再出现 `.white.opacity()` / `Color(white:)`。
+    /// 黑白承担文本与底色，蓝色区分层级、操作和选中状态。
     enum Palette {
-        static let canvas = Color(nsColor: .windowBackgroundColor)
-        static let card = Color(nsColor: .controlBackgroundColor)
-        static let hairline = Color(nsColor: .separatorColor)
-        static let secondary = Color(nsColor: .secondaryLabelColor)
-        static let tertiary = Color(nsColor: .tertiaryLabelColor)
+        static let canvas = adaptive(light: 0xFFFFFF, dark: 0x000000)
+        static let card = adaptive(light: 0xFFFFFF, dark: 0x091831)
+        static let ink = adaptive(light: 0x000000, dark: 0xFFFFFF)
+        static let secondary = adaptive(light: 0x19365F, dark: 0xDCEBFF)
+        static let tertiary = adaptive(light: 0x244878, dark: 0xB5D0F8)
+        static let hairline = adaptive(light: 0xB4CEF3, dark: 0x345988)
+        static let controlOutline = adaptive(light: 0x688FCA, dark: 0x7DA8E8)
+        static let accent = adaptive(light: 0x0054B8, dark: 0x80B7FF)
+        static let vividBlue = adaptive(light: 0x064DC8, dark: 0xA0C9FF)
+        static let controlFill = accent.opacity(0.10)
 
-        /// 扁平控件的填充：深色下比背景亮、浅色下比背景暗，
-        /// 与 Mirage 参考界面的按钮一样是「相对背景轻微偏移」而不是固定灰。
-        static let controlFill = Color.primary.opacity(0.09)
+        static let windowTop = adaptive(light: 0xE8F2FF, dark: 0x081329)
+        static let windowBottom = adaptive(light: 0xFFFFFF, dark: 0x000000)
+        static let artworkBlue = Color(nsColor: rgb(0x2A62B2))
+        static let artworkShadow = Color(nsColor: rgb(0x051A3C))
+
+        private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+            Color(nsColor: NSColor(name: nil) { appearance in
+                let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                return rgb(isDark ? dark : light)
+            })
+        }
+
+        private static func rgb(_ value: UInt32) -> NSColor {
+            NSColor(
+                srgbRed: CGFloat((value >> 16) & 0xFF) / 255,
+                green: CGFloat((value >> 8) & 0xFF) / 255,
+                blue: CGFloat(value & 0xFF) / 255,
+                alpha: 1
+            )
+        }
+    }
+}
+
+struct PKDCanvas: View {
+    @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
+
+    var body: some View {
+        if accessibility.reduceTransparency || accessibility.increaseContrast || appearance.effectiveGlassMode == .off {
+            PKD.Palette.canvas
+        } else {
+            LinearGradient(
+                colors: [PKD.Palette.windowTop, PKD.Palette.windowBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
     }
 }

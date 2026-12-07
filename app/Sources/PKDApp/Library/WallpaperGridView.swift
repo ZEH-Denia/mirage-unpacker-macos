@@ -2,21 +2,27 @@ import SwiftUI
 import AppKit
 import PKDKit
 
-/// 素材库主区：标题行 + 居中搜索 + 壁纸网格。
+/// 素材库的搜索、筛选和壁纸网格。
 struct WallpaperGridView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
+    @FocusState private var isSearchFocused: Bool
+    @State private var glassArtwork: CGImage?
+    @State private var glassHeaderSize: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            headerPanel
+                .padding(.horizontal, PKD.Layout.libraryInset)
+                .padding(.top, PKD.Space.xs)
             LibraryFilterBar()
             if model.filter == .recent {
                 HStack {
                     Spacer()
                     Button("清空最近使用") { model.clearRecent() }.controlSize(.small)
-                }.padding(.horizontal, PKD.Layout.pageInset).padding(.bottom, PKD.Space.xs)
+                }.padding(.horizontal, PKD.Layout.libraryInset).padding(.bottom, PKD.Space.xs)
             }
             grid
         }
@@ -26,7 +32,7 @@ struct WallpaperGridView: View {
         } isTargeted: { model.isDropTargeted = $0 }
         .overlay {
             if model.isDropTargeted {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, lineWidth: 3)
+                RoundedRectangle(cornerRadius: 12).strokeBorder(PKD.Palette.accent, lineWidth: 3)
                     .overlay { Text("拖入壁纸包或文件夹").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)) }
                     .allowsHitTesting(false)
             }
@@ -35,16 +41,47 @@ struct WallpaperGridView: View {
 
     // MARK: - 页头
 
+    private var usesClearGlass: Bool {
+        appearance.effectiveGlassMode == .native &&
+            !accessibility.reduceTransparency && !accessibility.increaseContrast
+    }
+
+    private var glassPreviewURL: URL? {
+        guard usesClearGlass, appearance.showThumbnails else { return nil }
+        return model.focusedItem?.previewURL ?? model.filteredItems.first?.previewURL
+    }
+
+    @ViewBuilder
+    private var headerPanel: some View {
+        if usesClearGlass {
+            let shape = RoundedRectangle(cornerRadius: PKD.Radius.panel)
+            header
+                .coordinateSpace(name: LibraryGlassBackdrop.coordinateSpace)
+                .background { LibraryGlassBackdrop(image: glassArtwork) }
+                .onGeometryChange(for: CGSize.self, of: \.size) {
+                    glassHeaderSize = $0
+                }
+                .clipShape(shape)
+                .overlay {
+                    shape.strokeBorder(PKD.Palette.hairline, lineWidth: 1).allowsHitTesting(false)
+                }
+                .task(id: glassPreviewURL) { await loadGlassArtwork(glassPreviewURL) }
+        } else {
+            header.pkdWorkspacePanel()
+        }
+    }
+
     private var header: some View {
-        HStack(alignment: .center, spacing: PKD.Space.m) {
+        HStack(alignment: .center, spacing: PKD.Space.s) {
             VStack(alignment: .leading, spacing: PKD.Space.xxs) {
                 Text(model.filter == .all ? "素材库" : model.filter.label)
-                    .font(appearance.titleFont.weight(.bold))
+                    .font(appearance.pageTitleFont.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
 
                 Text(subtitle)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(PKD.Palette.secondary)
                     .lineLimit(2)
 
                 if hiddenSelectionCount > 0 {
@@ -62,21 +99,41 @@ struct WallpaperGridView: View {
                 searchField
                     .frame(minWidth: 130, maxWidth: PKD.Size.searchWidth)
 
-                Button {
-                    model.chooseLocalPackages()
-                } label: {
-                    Label("打开壁纸包…", systemImage: "folder.badge.plus")
-                }
-                .pkdPillButton()
-                .controlSize(.large)
-                .fixedSize()
-                .help("打开壁纸包或文件夹（⌘O），也可拖入素材库")
-                .disabled(model.isImporting)
+                importButton
             }
         }
-        .padding(.horizontal, PKD.Layout.pageInset)
-        .padding(.top, PKD.Space.l)
-        .padding(.bottom, PKD.Space.m)
+        .padding(.horizontal, PKD.Layout.libraryInset)
+        .padding(.vertical, PKD.Space.s)
+    }
+
+    private var importButton: some View {
+        let button = Button {
+            model.chooseLocalPackages()
+        } label: {
+            let label = Label("打开壁纸包…", systemImage: "folder.badge.plus")
+            if usesClearGlass {
+                label
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, PKD.Control.hPadding)
+                    .frame(height: PKD.Control.fieldHeight)
+                    .contentShape(Capsule())
+                    .background { lensArtwork }
+                    .pkdGlass(in: Capsule(), interactive: true, clear: true)
+            } else {
+                label
+            }
+        }
+        return Group {
+            if usesClearGlass {
+                button.buttonStyle(.plain)
+            } else {
+                button.buttonStyle(PKDPillStyle(prominent: true))
+            }
+        }
+        .fixedSize()
+        .help("打开壁纸包或文件夹（⌘O），也可拖入素材库")
+        .disabled(model.isImporting)
     }
 
     private var subtitle: String {
@@ -96,20 +153,30 @@ struct WallpaperGridView: View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(usesClearGlass ? Color.white : PKD.Palette.secondary)
 
-            TextField("搜索壁纸", text: $model.searchText)
-                .textFieldStyle(.plain)
-                .font(.callout)
-                // 只有 placeholder 时 VoiceOver 读不到稳定的控件名；补一个显式 label
-                .accessibilityLabel("搜索壁纸")
+            ZStack(alignment: .leading) {
+                if usesClearGlass && model.searchText.isEmpty {
+                    Text("搜索壁纸")
+                        .font(.callout)
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+                TextField(usesClearGlass ? "" : "搜索壁纸", text: $model.searchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                    .foregroundColor(usesClearGlass ? .white : nil)
+                    .focused($isSearchFocused)
+                    .accessibilityLabel("搜索壁纸")
+            }
 
             if !model.searchText.isEmpty {
                 Button {
                     model.searchText = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(usesClearGlass ? Color.white.opacity(0.8) : PKD.Palette.tertiary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("清除搜索")
@@ -118,7 +185,30 @@ struct WallpaperGridView: View {
         }
         .padding(.horizontal, PKD.Control.hPadding)
         .frame(height: PKD.Control.fieldHeight)
-        .pkdGlass(in: Capsule())
+        .background { lensArtwork }
+        .pkdGlass(in: Capsule(), interactive: usesClearGlass, clear: true)
+        .overlay {
+            if isSearchFocused {
+                Capsule().strokeBorder(PKD.Palette.accent, lineWidth: 2).allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var lensArtwork: some View {
+        if usesClearGlass, let glassArtwork, glassHeaderSize != .zero {
+            LibraryGlassLens(image: glassArtwork, headerSize: glassHeaderSize)
+        }
+    }
+
+    private func loadGlassArtwork(_ url: URL?) async {
+        glassArtwork = nil
+        guard let url else { return }
+        let thumbnail = await Task.detached(priority: .utility) {
+            ThumbnailLoader.thumbnail(for: url, maxPixel: 480)
+        }.value
+        guard !Task.isCancelled else { return }
+        glassArtwork = thumbnail
     }
 
     // MARK: - 网格
@@ -180,7 +270,7 @@ struct WallpaperGridView: View {
                     transaction.disablesAnimations = true
                 }
             }
-            .padding(.horizontal, PKD.Layout.pageInset)
+            .padding(.horizontal, PKD.Layout.libraryInset)
             .padding(.bottom, PKD.Space.l)
         }
         .overlay {
@@ -248,9 +338,10 @@ struct WallpaperGridView: View {
         // 只在鼠标事件上读取 clickCount：键盘触发的选中（Space/Return）不是鼠标事件，
         // 在 keyDown 上取 clickCount 会抛 ObjC 异常，SwiftUI 吞掉后整段选中逻辑都不执行。
         let isMouseEvent = currentEvent?.type == .leftMouseDown || currentEvent?.type == .leftMouseUp
-        let isDoubleClick = isMouseEvent && currentEvent?.clickCount == 2
+        let repeatedClick = isMouseEvent && (currentEvent?.clickCount ?? 0) > 1
+        if model.isMultiSelecting, repeatedClick { return }
 
-        if isDoubleClick, item.isExtractable {
+        if repeatedClick, currentEvent?.clickCount == 2, item.isExtractable {
             model.markVisited(item)
             model.selection = [item.id]
             model.selectionAnchor = item.id
@@ -258,22 +349,6 @@ struct WallpaperGridView: View {
             return
         }
 
-        if isCommand {
-            if model.selection.contains(item.id) {
-                model.selection.remove(item.id)
-            } else {
-                model.selection.insert(item.id)
-            }
-            model.selectionAnchor = item.id
-        } else if isShift,
-                  let anchor = model.selectionAnchor,
-                  let from = model.filteredItems.firstIndex(where: { $0.id == anchor }),
-                  let to = model.filteredItems.firstIndex(where: { $0.id == item.id }) {
-            let range = from <= to ? from...to : to...from
-            model.selection = Set(model.filteredItems[range].map(\.id))
-        } else {
-            model.selection = [item.id]
-            model.selectionAnchor = item.id
-        }
+        model.selectWallpaper(item.id, extend: isCommand, range: isShift, fromGrid: true)
     }
 }

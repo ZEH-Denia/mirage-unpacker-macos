@@ -56,39 +56,57 @@ struct ExportGallery: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Button(action: onClose) { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.plain).help("关闭结果预览").accessibilityLabel("关闭结果预览")
+            HStack(spacing: PKD.Space.s) {
+                Button(action: onClose) { Image(systemName: "xmark") }
+                    .help("关闭结果预览")
+                    .accessibilityLabel("关闭结果预览")
                     .keyboardShortcut(.cancelAction)
-                Text(request.title).font(.headline).lineLimit(1)
+                Text(request.title)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text("\(gallery.images.count) 张图片").foregroundStyle(.secondary)
+                Text("\(gallery.images.count) 张图片")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(PKD.Palette.secondary)
                 Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([gallery.selection ?? request.directory]) }
-            }.padding()
-            Divider()
+            }
+            .pkdPillButton()
+            .controlSize(.small)
+            .padding(PKD.Space.s)
+            .pkdWorkspacePanel()
+            .padding(PKD.Space.m)
+
             if gallery.isLoading {
                 ProgressView("正在读取导出图片…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if gallery.images.isEmpty {
                 ContentUnavailableView("没有可预览的图片", systemImage: "photo", description: Text(gallery.error ?? "文件可能已移动、删除或未成功导出。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: 0) {
+                HStack(spacing: PKD.Space.s) {
                     List(selection: $gallery.selection) {
                         ForEach(gallery.images) { image in
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(image.url.lastPathComponent).lineLimit(2)
-                                Text(image.role).font(.caption).foregroundStyle(.secondary)
+                                Text(image.role).font(.caption).foregroundStyle(PKD.Palette.secondary)
                             }.tag(image.id).padding(.vertical, 3)
                         }
-                    }.frame(width: 210)
-                    Divider()
-                    VStack(spacing: 8) {
+                    }
+                    .listStyle(.inset)
+                    .scrollContentBackground(.hidden)
+                    .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
+                    .pkdWorkspacePanel()
+                    .frame(width: 210)
+
+                    VStack(spacing: PKD.Space.xs) {
                         preview
+                            .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card))
+
                         if let selected = gallery.selected {
-                            Text(selected.detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(selected.detail).font(.caption.monospacedDigit()).foregroundStyle(PKD.Palette.secondary)
                             if selected.isScenePreview {
                                 Text("默认静态姿态；可能未包含其他图层、时钟及动态效果。")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(PKD.Palette.secondary)
                             }
                         }
                         HStack {
@@ -103,12 +121,18 @@ struct ExportGallery: View {
                             Slider(value: $gallery.zoom, in: 0.5...3).frame(width: 110)
                                 .accessibilityLabel("预览缩放")
                             Button("适应窗口") { gallery.zoom = 1 }
-                        }.controlSize(.small)
-                    }.padding()
+                        }
+                        .pkdPillButton()
+                        .controlSize(.small)
+                    }
+                    .padding(PKD.Space.s)
+                    .pkdWorkspacePanel()
                 }
+                .padding([.horizontal, .bottom], PKD.Space.m)
             }
         }
         .frame(minWidth: 720, idealWidth: 900, minHeight: 480, idealHeight: 620)
+        .background { PKDCanvas().ignoresSafeArea() }
         .task(id: request.id) { await gallery.load(request.directory) }
         .task(id: gallery.selection) { await gallery.decode() }
     }
@@ -126,7 +150,7 @@ struct ExportGallery: View {
             } else if gallery.isDecoding {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                Text("无法预览此文件").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("无法预览此文件").foregroundStyle(PKD.Palette.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }

@@ -73,19 +73,46 @@ public enum ImageExporter {
                               sceneImage: URL? = nil,
                               sceneImageTitle: String? = nil,
                               fileManager: FileManager = .default) -> ImageExportResult {
-        let directory = root.appendingPathComponent(folderName, isDirectory: true)
-        var result = ImageExportResult(directory: directory)
+        let prepared = prepare(from: workDirectory, xray: xray, sceneImageContent: sceneImageContent,
+                               sceneImage: sceneImage, sceneImageTitle: sceneImageTitle, fileManager: fileManager)
+        return write(prepared, to: root, folderName: folderName, conflictPolicy: conflictPolicy, fileManager: fileManager)
+    }
+
+    struct PreparedExport: Sendable {
+        fileprivate var sources: [Source]
+        fileprivate var failures: [String]
+    }
+
+    static func prepare(from workDirectory: URL,
+                        xray: XRayLabelSummary,
+                        sceneImageContent: SceneImageContent,
+                        sceneImage: URL?,
+                        sceneImageTitle: String?,
+                        fileManager: FileManager = .default,
+                        isCancelled: () -> Bool = { false }) -> PreparedExport {
         var sources: [Source] = []
+        var failures: [String] = []
         if sceneImageContent != .parts, let sceneImage {
             let title = OutputLayout.sanitize(sceneImageTitle ?? "")
             let name = title.isEmpty ? sceneImage.deletingPathExtension().lastPathComponent : title
             sources.append(Source(url: sceneImage, role: name, isScenePreview: true))
         }
         if sceneImageContent != .complete {
-            result.failures = xray.warnings + xray.missingTextureWarnings
-            sources += collectSources(in: workDirectory, xray: xray, fileManager: fileManager, failures: &result.failures)
+            failures = xray.warnings + xray.missingTextureWarnings
+            sources += collectSources(in: workDirectory, xray: xray, fileManager: fileManager,
+                                      failures: &failures, isCancelled: isCancelled)
         }
-        guard !sources.isEmpty else { return result }
+        return PreparedExport(sources: sources, failures: failures)
+    }
+
+    static func write(_ prepared: PreparedExport,
+                      to root: URL,
+                      folderName: String,
+                      conflictPolicy: ImageConflictPolicy,
+                      fileManager: FileManager = .default) -> ImageExportResult {
+        let directory = root.appendingPathComponent(folderName, isDirectory: true)
+        var result = ImageExportResult(directory: directory, failures: prepared.failures)
+        guard !prepared.sources.isEmpty else { return result }
 
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -96,12 +123,13 @@ public enum ImageExporter {
 
         let caseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
             .volumeSupportsCaseSensitiveNames ?? false
+        let foldingLocale = Locale(identifier: "en_US_POSIX")
         func reservationKey(_ name: String) -> String {
-            caseSensitive ? name : name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            caseSensitive ? name : name.folding(options: .caseInsensitive, locale: foldingLocale)
         }
         var reservedNames: Set<String> = []
-        func needsAlternateName(_ name: String, for source: Source) -> Bool {
-            if reservedNames.contains(reservationKey(name)) { return true }
+        var firstUnreservedSuffix: [NameRun: Int] = [:]
+        func conflictsOnDisk(_ name: String, for source: Source) -> Bool {
             let target = directory.appendingPathComponent(name)
             guard let attributes = try? fileManager.attributesOfItem(atPath: target.path) else { return false }
             if conflictPolicy == .keepBoth { return true }
@@ -109,14 +137,30 @@ public enum ImageExporter {
                   let isScenePreview = ExportedImage.scenePreviewStatus(at: target) else { return false }
             return isScenePreview != source.isScenePreview
         }
-        for source in sources {
+        for source in prepared.sources {
             let ext = source.url.pathExtension.lowercased()
             let baseName = "\(source.role).\(ext)"
-            var fileName = baseName
-            var duplicate = 2
-            while needsAlternateName(fileName, for: source) {
-                fileName = "\(source.role) (\(duplicate)).\(ext)"
-                duplicate += 1
+            func name(for suffix: Int) -> String {
+                suffix == 1 ? baseName : "\(source.role) (\(suffix)).\(ext)"
+            }
+
+            var suffix = 1
+            var fileName: String
+            // 跳过本批已预留的连续名称，磁盘上的同名文件仍需重新检查。
+            while true {
+                let run = NameRun(baseName: baseName, start: suffix)
+                suffix = firstUnreservedSuffix[run] ?? suffix
+                fileName = name(for: suffix)
+                while reservedNames.contains(reservationKey(fileName)) {
+                    suffix += 1
+                    fileName = name(for: suffix)
+                }
+                if !conflictsOnDisk(fileName, for: source) {
+                    firstUnreservedSuffix[run] = suffix + 1
+                    break
+                }
+                firstUnreservedSuffix[run] = suffix
+                suffix += 1
             }
             reservedNames.insert(reservationKey(fileName))
             let target = directory.appendingPathComponent(fileName)
@@ -172,7 +216,12 @@ public enum ImageExporter {
         return result
     }
 
-    private struct Source {
+    private struct NameRun: Hashable {
+        let baseName: String
+        let start: Int
+    }
+
+    fileprivate struct Source: Sendable {
         let url: URL
         let role: String
         var isScenePreview = false
@@ -181,13 +230,15 @@ public enum ImageExporter {
     private static func collectSources(in workDirectory: URL,
                                        xray: XRayLabelSummary,
                                        fileManager: FileManager,
-                                       failures: inout [String]) -> [Source] {
+                                       failures: inout [String],
+                                       isCancelled: () -> Bool) -> [Source] {
         // 1. 有 X-Ray：只取那两层
         if !xray.cleanFiles.isEmpty || !xray.xrayFiles.isEmpty {
             var sources: [Source] = []
             let materials = safePackageRelativeURL("materials", in: workDirectory)
             for (paths, role) in [(xray.cleanFiles, "正常"), (xray.xrayFiles, "X-Ray")] {
                 for path in paths {
+                    if isCancelled() { return [] }
                     let url = if let rootPath = xray.packageRootPaths[path] {
                         safePackageRelativeURL(rootPath, in: workDirectory)
                     } else {
@@ -215,6 +266,7 @@ public enum ImageExporter {
         var sources: [Source] = []
         let sceneOutput = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
         while let url = enumerator?.nextObject() as? URL {
+            if isCancelled() { return [] }
             let ext = url.pathExtension.lowercased()
             guard imageExtensions.contains(ext) else { continue }
             guard url.lastPathComponent.lowercased() != "preview.jpg" else { continue }

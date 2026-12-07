@@ -1,33 +1,51 @@
 import SwiftUI
 import PKDKit
 
-/// 壁纸预览、可用的导出操作和结果入口。
+/// 壁纸预览、收藏和已有结果。
 struct DetailInspector: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
 
+    var showsHeading = true
+
     var body: some View {
-        if let item = model.focusedItem {
-            content(item)
-        } else {
-            ContentUnavailableView {
-                Label("未选择壁纸", systemImage: "square.grid.2x2")
-            } description: {
-                Text("选择一张壁纸即可查看。")
+        VStack(alignment: .leading, spacing: 0) {
+            if showsHeading {
+                Text("壁纸详情")
+                    .font(.callout.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, PKD.Layout.libraryInset)
+                    .padding(.top, PKD.Space.s)
+                    .padding(.bottom, PKD.Space.xs)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if let item = model.focusedItem {
+                content(item)
+            } else {
+                ContentUnavailableView {
+                    Label("未选择壁纸", systemImage: "square.grid.2x2")
+                } description: {
+                    Text("选择一张壁纸即可查看。")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
     }
 
     private func content(_ item: WallpaperItem) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: PKD.Space.m) {
+            VStack(alignment: .leading, spacing: PKD.Space.s) {
                 preview(item)
-                header(item)
+                Text(item.title)
+                    .font(appearance.cardTitleFont.weight(.semibold))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                metadata(item)
                 actions(item)
                 exportNote(item)
             }
-            .padding(PKD.Space.l)
+            .padding(.horizontal, PKD.Layout.libraryInset)
+            .padding(.bottom, PKD.Space.m)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: item.id) {
@@ -49,7 +67,7 @@ struct DetailInspector: View {
                     Image(systemName: "photo").font(.title2)
                     Text("无预览图").font(.caption)
                 }
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(PKD.Palette.tertiary)
             }
         }
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -59,24 +77,32 @@ struct DetailInspector: View {
 
     // MARK: - 标题
 
-    private func header(_ item: WallpaperItem) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(item.title)
-                .font(.title3.weight(.semibold))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text(metaLine(item))
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    private func metadata(_ item: WallpaperItem) -> some View {
+        VStack(alignment: .leading, spacing: PKD.Space.xs) {
+            metadataRow("素材类型", value: item.typeLabel)
+            if item.pkgSize > 0 {
+                metadataRow("文件大小", value: item.sizeText)
+            }
+            metadataRow("导出记录", value: model.history.entry(for: item.id)?.verdict ?? "无")
+            if case .loaded(true) = model.xrayState(for: item.id) {
+                metadataRow("X-Ray", value: "包含")
+            }
         }
+        .font(.caption)
+        .monospacedDigit()
+        .pkdCard(padding: PKD.Space.s)
     }
 
-    private func metaLine(_ item: WallpaperItem) -> String {
-        var parts = [item.typeLabel]
-        if item.pkgSize > 0 { parts.append(item.sizeText) }
-        if case .loaded(true) = model.xrayState(for: item.id) { parts.append("含 X-Ray") }
-        return parts.joined(separator: " · ")
+    private func metadataRow(_ label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: PKD.Space.xs) {
+            Text(label)
+                .foregroundStyle(PKD.Palette.secondary)
+                .layoutPriority(1)
+            Spacer(minLength: 0)
+            Text(value)
+                .multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - 操作
@@ -86,7 +112,7 @@ struct DetailInspector: View {
         if !item.isExtractable {
             Text("这张壁纸无法导出，可尝试选择其他壁纸。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
         } else if model.canExportSceneImages(for: item),
                   model.settings.sceneImageContent != .parts,
                   let pkg = item.pkgURL,
@@ -95,15 +121,13 @@ struct DetailInspector: View {
             if kind == .model || kind == .layered {
                 Text("导出的整图是静态图片，画面可能与播放时不同。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
             }
         }
     }
 
     private func actions(_ item: WallpaperItem) -> some View {
-        let scene = model.canExportSceneImages(for: item)
-        let imageOnly = model.settings.exportImagesOnly
-        return VStack(spacing: PKD.Space.xs) {
+        VStack(spacing: PKD.Space.xs) {
             Button {
                 model.toggleFavorite(item)
             } label: {
@@ -111,34 +135,8 @@ struct DetailInspector: View {
             }
             .pkdPillButton()
             .controlSize(.small)
-            Button {
-                model.requestExtraction(for: [item])
-            } label: {
-                Label(
-                    imageOnly && !scene ? "导出图片" : model.extractionActionTitle,
-                    systemImage: imageOnly
-                        ? "photo.on.rectangle.angled"
-                        : "shippingbox.and.arrow.backward"
-                )
-                .frame(maxWidth: .infinity)
-            }
-            .pkdPillButton(prominent: true)
-            .controlSize(.large)
-            .disabled(!item.isExtractable)
-
-            if scene, !imageOnly {
-                Button {
-                    model.requestExtraction(for: [item], imageOnly: true)
-                } label: {
-                    Label(model.settings.sceneImageContent.actionTitle, systemImage: "photo.on.rectangle.angled")
-                        .frame(maxWidth: .infinity)
-                }
-                .pkdPillButton()
-                .controlSize(.regular)
-            }
-
-            HStack(spacing: PKD.Space.xs) {
-                if model.history.entry(for: item.id) != nil {
+            if model.history.entry(for: item.id) != nil {
+                HStack(spacing: PKD.Space.xs) {
                     Button("查看导出图片") { model.showResults(for: item) }
                     Button {
                         model.openOutput(for: item)
@@ -146,10 +144,9 @@ struct DetailInspector: View {
                         Label("打开保存文件夹", systemImage: "folder")
                     }
                 }
-
+                .pkdPillButton()
+                .controlSize(.small)
             }
-            .pkdPillButton()
-            .controlSize(.small)
         }
     }
 }

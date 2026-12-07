@@ -5,12 +5,16 @@ struct InspectorPanel: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        if DevelopmentEnvironment.isDevelopment,
-           UserDefaults.standard.string(forKey: "pkd.debug.inspectorTab") == "logs" {
-            developmentPanel
-        } else {
-            DetailInspector()
+        Group {
+            if DevelopmentEnvironment.isDevelopment,
+               UserDefaults.standard.string(forKey: "pkd.debug.inspectorTab") == "logs" {
+                developmentPanel
+            } else {
+                DetailInspector()
+            }
         }
+        .pkdWorkspacePanel()
+        .padding(PKD.Space.xxs)
     }
 
     private var developmentPanel: some View {
@@ -29,12 +33,8 @@ struct InspectorPanel: View {
 
     private var header: some View {
         HStack(spacing: PKD.Space.xs) {
-            Picker("面板", selection: $model.inspectorTab) {
-                Text("详情").tag(AppModel.InspectorTab.detail)
-                Text("日志").tag(AppModel.InspectorTab.logs)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PKDChoicePicker(title: "面板", selection: $model.inspectorTab,
+                            options: [.detail, .logs], label: { $0 == .detail ? "详情" : "日志" }, showsTitle: false)
             .fixedSize()
 
             Spacer(minLength: PKD.Space.xs)
@@ -46,7 +46,8 @@ struct InspectorPanel: View {
                     Label("清空", systemImage: "trash")
                 }
                 .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
+                .pkdPillButton()
+                .controlSize(.small)
                 .disabled(!model.logController.hasContent)
                 .help("清空日志显示")
             }

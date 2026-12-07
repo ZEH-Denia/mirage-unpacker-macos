@@ -63,7 +63,12 @@ final class AppModel: ObservableObject {
     // MARK: - 状态
 
     @Published var items: [WallpaperItem] = [] {
-        didSet { filteredItemsCache = nil }
+        didSet {
+            filteredItemsCache = nil
+            sortedLibraryItemsCache = nil
+            libraryItemPositions = nil
+            libraryCountsCache = nil
+        }
     }
     @Published var selection: Set<String> = []
     @Published var searchText: String = "" {
@@ -77,13 +82,17 @@ final class AppModel: ObservableObject {
             guard nav != oldValue else { return }
             filteredItemsCache = nil
             // 离开素材库时清掉多选：否则工具栏的「解包所选」会在队列页仍然亮着
-            if !nav.isLibrary { selection = [] }
+            if !nav.isLibrary {
+                selection = []
+                isMultiSelecting = false
+            }
         }
     }
     /// 检查器当前页
     @Published var inspectorTab: InspectorTab = .detail
     /// ⇧ 区间选择的锚点
     @Published var selectionAnchor: String?
+    @Published var isMultiSelecting = false
     /// 窄窗放不下检查器时，用这个弹详情
     @Published var isDetailSheetPresented = false
     @Published var infoCache: [String: PkgInfo] = [:]
@@ -110,6 +119,7 @@ final class AppModel: ObservableObject {
             guard sort != oldValue else { return }
             UserDefaults.standard.set(sort.rawValue, forKey: Self.sortKey)
             filteredItemsCache = nil
+            sortedLibraryItemsCache = nil
         }
     }
 
@@ -118,11 +128,9 @@ final class AppModel: ObservableObject {
     }
 
     /// 卡片、详情和筛选共用预读结果。
-    @Published private(set) var xrayStatus: [String: XRayStatus] = [:] {
-        didSet {
-            if onlyXRay { filteredItemsCache = nil }
-        }
-    }
+    @Published private(set) var xrayStatus: [String: XRayStatus] = [:]
+    /// 仅在「含 X-Ray」的素材集合变化时更新。
+    @Published private(set) var xrayMembershipRevision: UInt64 = 0
 
     private static let sortKey = "pkd.library.sort"
 
@@ -163,6 +171,18 @@ final class AppModel: ObservableObject {
     let logController = LogController()
 
     private var filteredItemsCache: [WallpaperItem]?
+    private var sortedLibraryItemsCache: (locale: Locale, items: [WallpaperItem])?
+    private var libraryItemPositions: [String: Int]?
+    private var libraryCountsCache: LibraryCounts?
+
+    private struct LibraryCounts {
+        var extractable = 0
+        var extracted = 0
+        var favorites = 0
+        var recent = 0
+        var packageSize = ""
+    }
+
     private let packageInfoCache = PackageInfoCache(directory: DevelopmentEnvironment.root?.appendingPathComponent("Cache"))
 
     // MARK: - 窗口布局
@@ -262,15 +282,23 @@ final class AppModel: ObservableObject {
         }
 
         collections.objectWillChange.sink { [weak self] _ in
-            self?.filteredItemsCache = nil
-            self?.objectWillChange.send()
+            guard let self else { return }
+            self.objectWillChange.send()
+            self.libraryCountsCache = nil
+            if self.filter == .favorites || self.filter == .recent {
+                self.filteredItemsCache = nil
+            }
         }.store(in: &cancellables)
 
         // 把嵌套对象的变更转发给本对象，视图只需观察 AppModel
         history.objectWillChange
             .sink { [weak self] _ in
-                self?.filteredItemsCache = nil
-                self?.objectWillChange.send()
+                guard let self else { return }
+                self.objectWillChange.send()
+                self.libraryCountsCache = nil
+                if self.filter == .extracted || self.filter == .notExtracted {
+                    self.filteredItemsCache = nil
+                }
             }
             .store(in: &cancellables)
 
@@ -469,7 +497,15 @@ final class AppModel: ObservableObject {
     var filteredItems: [WallpaperItem] {
         if let cached = filteredItemsCache { return cached }
 
-        let result = items.filter { item in
+        let filter = self.filter
+        let searchText = self.searchText
+        let candidates = filter == .recent ? items : sortedLibraryItems
+        if filter == .all, !onlyXRay, searchText.isEmpty {
+            filteredItemsCache = candidates
+            return candidates
+        }
+
+        let result = candidates.filter { item in
             if onlyXRay, !XRayFilter.hasXRay.matches(xrayState(for: item.id)) { return false }
             if !searchText.isEmpty {
                 let matches = item.title.localizedCaseInsensitiveContains(searchText)
@@ -487,11 +523,25 @@ final class AppModel: ObservableObject {
             }
         }
 
-        let sorted = filter == .recent ? result.sorted {
-            let lhs = collections.visits[$0.id] ?? .distantPast, rhs = collections.visits[$1.id] ?? .distantPast
-            return lhs == rhs ? $0.id < $1.id : lhs > rhs
-        } : sort.apply(to: result)
+        let sorted: [WallpaperItem]
+        if filter == .recent {
+            let visits = collections.visits
+            sorted = result.sorted {
+                let lhs = visits[$0.id] ?? .distantPast, rhs = visits[$1.id] ?? .distantPast
+                return lhs == rhs ? $0.id < $1.id : lhs > rhs
+            }
+        } else {
+            sorted = result
+        }
         filteredItemsCache = sorted
+        return sorted
+    }
+
+    private var sortedLibraryItems: [WallpaperItem] {
+        let locale = Locale.current
+        if let cached = sortedLibraryItemsCache, cached.locale == locale { return cached.items }
+        let sorted = sort.apply(to: items)
+        sortedLibraryItemsCache = (locale, sorted)
         return sorted
     }
 
@@ -500,8 +550,18 @@ final class AppModel: ObservableObject {
         xrayStatus[id] ?? .unknown
     }
 
+    func libraryItem(withID id: String) -> WallpaperItem? {
+        if libraryItemPositions == nil {
+            libraryItemPositions = Dictionary(
+                items.enumerated().lazy.map { ($0.element.id, $0.offset) },
+                uniquingKeysWith: { first, _ in first }
+            )
+        }
+        return libraryItemPositions?[id].map { items[$0] }
+    }
+
     var selectedItems: [WallpaperItem] {
-        items.filter { selection.contains($0.id) }
+        selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
     }
 
     func clearHiddenSelection() {
@@ -517,27 +577,40 @@ final class AppModel: ObservableObject {
 
     var focusedItem: WallpaperItem? {
         guard selection.count == 1, let id = selection.first else { return nil }
-        let candidates = onlyXRay ? filteredItems : items
-        return candidates.first { $0.id == id }
+        return onlyXRay ? filteredItems.first { $0.id == id } : libraryItem(withID: id)
     }
 
-    var totalPkgSize: String {
-        let total = items.filter { $0.isExtractable }.reduce(Int64(0)) { $0 + $1.pkgSize }
-        return ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+    private var libraryCounts: LibraryCounts {
+        if let cached = libraryCountsCache { return cached }
+
+        let historyEntries = history.entries
+        let favoriteIDs = collections.favoriteIDs
+        let visits = collections.visits
+        var counts = LibraryCounts()
+        var packageBytes: Int64 = 0
+        for item in items {
+            if item.isExtractable {
+                counts.extractable += 1
+                packageBytes += item.pkgSize
+            }
+            if historyEntries[item.id] != nil { counts.extracted += 1 }
+            if favoriteIDs.contains(item.id) { counts.favorites += 1 }
+            if visits[item.id] != nil { counts.recent += 1 }
+        }
+        counts.packageSize = ByteCountFormatter.string(fromByteCount: packageBytes, countStyle: .file)
+        libraryCountsCache = counts
+        return counts
     }
 
-    var extractableCount: Int {
-        items.filter { $0.isExtractable }.count
-    }
+    var totalPkgSize: String { libraryCounts.packageSize }
+    var extractableCount: Int { libraryCounts.extractable }
 
     /// 「队列」页签角标：未结束的任务数（排队中 + 进行中）
     var queueBadgeCount: Int {
         queue.jobs.filter { !$0.state.isTerminal }.count
     }
 
-    var extractedCount: Int {
-        items.filter { history.entry(for: $0.id) != nil }.count
-    }
+    var extractedCount: Int { libraryCounts.extracted }
 
     var notExtractedCount: Int {
         max(0, items.count - extractedCount)
@@ -550,8 +623,8 @@ final class AppModel: ObservableObject {
         case .library(.extractable): return extractableCount
         case .library(.notExtracted): return notExtractedCount
         case .library(.extracted): return extractedCount
-        case .library(.favorites): return items.filter { collections.favoriteIDs.contains($0.id) }.count
-        case .library(.recent): return items.filter { collections.visits[$0.id] != nil }.count
+        case .library(.favorites): return libraryCounts.favorites
+        case .library(.recent): return libraryCounts.recent
         case .queue: return queueBadgeCount > 0 ? queueBadgeCount : nil
         case .storage: return nil
         }
@@ -567,6 +640,22 @@ final class AppModel: ObservableObject {
         case .queue, .library:
             refresh()
         }
+    }
+
+    func selectWallpaper(_ id: String, extend: Bool, range: Bool, fromGrid: Bool) {
+        let results = filteredItems
+        guard let to = results.firstIndex(where: { $0.id == id }) else { return }
+        if !extend, range, let anchor = selectionAnchor,
+           let from = results.firstIndex(where: { $0.id == anchor }) {
+            selection = Set(results[min(from, to)...max(from, to)].map(\.id))
+            return
+        }
+        if extend || (fromGrid && isMultiSelecting) {
+            if selection.remove(id) == nil { selection.insert(id) }
+        } else {
+            selection = [id]
+        }
+        selectionAnchor = id
     }
 
     func selectAllInCurrentContext() {
@@ -659,12 +748,17 @@ final class AppModel: ObservableObject {
 
         Task { [weak self] in
             let scanned = await Task.detached(priority: .userInitiated) {
-                LibraryScanner().scan(root: root).filter { LibraryTypeFilter.scene.matches($0) }
+                LibraryScanner().scan(root: root, typeFilter: .scene)
             }.value
 
             guard let self else { return }
-            let scannedPaths = Set(scanned.compactMap { $0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path })
-            let combined = scanned + self.importedItems.filter { !scannedPaths.contains($0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path ?? "") }
+            var combined = scanned
+            if !self.importedItems.isEmpty {
+                let scannedPaths = Set(scanned.compactMap { $0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path })
+                combined += self.importedItems.filter {
+                    !scannedPaths.contains($0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path ?? "")
+                }
+            }
             self.prefetchTask?.cancel()
             for task in self.infoLoadTasks.values { task.cancel() }
             self.infoLoadTasks.removeAll()
@@ -700,7 +794,7 @@ final class AppModel: ObservableObject {
                 statuses[item.id] = .unavailable
             }
         }
-        xrayStatus = statuses
+        replaceXRayStatuses(with: statuses)
         guard queue.engineURL != nil, !targets.isEmpty else { return }
 
         prefetchTask = Task { [weak self] in
@@ -711,7 +805,7 @@ final class AppModel: ObservableObject {
                 await self.infoLoadTasks[pkg.path]?.value
                 guard !Task.isCancelled else { return }
                 if self.xrayState(for: item.id) == .scanning {
-                    self.xrayStatus[item.id] = self.infoCache[pkg.path].map { .loaded(Self.containsXRay($0)) } ?? .failed
+                    self.updateXRayStatus(self.infoCache[pkg.path].map { .loaded(Self.containsXRay($0)) } ?? .failed, for: item.id)
                 }
             }
         }
@@ -721,16 +815,40 @@ final class AppModel: ObservableObject {
         info.entries.contains { $0.path.lowercased().contains("xray") }
     }
 
+    private func updateXRayStatus(_ status: XRayStatus, for id: String) {
+        let previous = xrayState(for: id)
+        guard previous != status else { return }
+        xrayStatus[id] = status
+        if XRayFilter.hasXRay.matches(previous) != XRayFilter.hasXRay.matches(status) {
+            xrayMembershipDidChange()
+        }
+    }
+
+    private func replaceXRayStatuses(with statuses: [String: XRayStatus]) {
+        let membershipChanged = xrayStatus.contains { id, status in
+            status == .loaded(true) && statuses[id] != .loaded(true)
+        } || statuses.contains { id, status in
+            status == .loaded(true) && xrayStatus[id] != .loaded(true)
+        }
+        xrayStatus = statuses
+        if membershipChanged { xrayMembershipDidChange() }
+    }
+
+    private func xrayMembershipDidChange() {
+        if onlyXRay { filteredItemsCache = nil }
+        xrayMembershipRevision &+= 1
+    }
+
     func loadInfo(for item: WallpaperItem) {
         guard let pkg = item.pkgURL else { return }
         let key = pkg.path
         if let info = infoCache[key] {
-            xrayStatus[item.id] = .loaded(Self.containsXRay(info))
+            updateXRayStatus(.loaded(Self.containsXRay(info)), for: item.id)
             return
         }
         guard let engineURL = queue.engineURL else { return }
 
-        xrayStatus[item.id] = .scanning
+        updateXRayStatus(.scanning, for: item.id)
         guard loadingInfo.insert(key).inserted else { return }
         infoLoadTasks[key] = Task { [weak self, packageInfoCache] in
             let session = RepkgSession(executable: engineURL, packageInfoCache: packageInfoCache)
@@ -741,9 +859,9 @@ final class AppModel: ObservableObject {
             switch result {
             case .success(let info):
                 self.infoCache[key] = info
-                self.xrayStatus[item.id] = .loaded(Self.containsXRay(info))
+                self.updateXRayStatus(.loaded(Self.containsXRay(info)), for: item.id)
             case .failure:
-                self.xrayStatus[item.id] = .failed
+                self.updateXRayStatus(.failed, for: item.id)
             }
         }
     }

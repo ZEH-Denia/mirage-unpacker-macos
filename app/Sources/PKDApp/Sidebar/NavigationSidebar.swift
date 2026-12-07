@@ -28,21 +28,30 @@ struct NavigationSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
+        .padding(.vertical, PKD.Space.xxs)
+        .pkdWorkspacePanel()
+        .padding(PKD.Space.xxs)
+        .background { PKDCanvas().ignoresSafeArea(edges: .top) }
     }
 
     private func navRow(_ item: NavItem) -> some View {
         HStack(spacing: PKD.Space.xs) {
             Label(item.title, systemImage: item.icon)
                 .font(.callout.weight(model.nav == item ? .semibold : .regular))
+                .foregroundStyle(model.nav == item ? PKD.Palette.accent : PKD.Palette.ink)
 
             Spacer(minLength: PKD.Space.xxs)
 
             if let count = model.badgeCount(for: item) {
                 Text("\(count)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
                     .monospacedDigit()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(PKD.Palette.controlFill, in: Capsule())
             }
         }
         .tag(item)
@@ -61,10 +70,13 @@ struct NavigationSidebar: View {
     }
 
     private var footer: some View {
-        SidebarStatus(
-            text: "\(model.extractableCount) 个可解包 · \(model.totalPkgSize)",
-            detail: model.selection.isEmpty ? nil : "已选 \(model.selection.count)",
-            isBusy: model.isScanning
-        )
+        VStack(spacing: 0) {
+            Divider().padding(.horizontal, PKD.Space.s)
+            SidebarStatus(
+                text: "\(model.extractableCount) 个可解包 · \(model.totalPkgSize)",
+                detail: model.selection.isEmpty ? nil : "已选 \(model.selection.count)",
+                isBusy: model.isScanning
+            )
+        }
     }
 }

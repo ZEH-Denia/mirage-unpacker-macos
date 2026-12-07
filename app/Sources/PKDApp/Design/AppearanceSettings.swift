@@ -19,33 +19,20 @@ final class AppearanceSettings: ObservableObject {
     }
 
     enum Accent: String, CaseIterable, Identifiable {
-        case system, blue, purple, pink, red, orange, green, graphite
+        case system, blue
         var id: String { rawValue }
 
         var label: String {
             switch self {
-            case .system: return "系统默认"
-            case .blue: return "蓝色"
-            case .purple: return "紫色"
-            case .pink: return "粉色"
-            case .red: return "红色"
-            case .orange: return "橙色"
-            case .green: return "绿色"
-            case .graphite: return "石墨"
+            case .system: return "标准蓝"
+            case .blue: return "亮蓝"
             }
         }
 
-        /// nil 表示交回系统强调色
-        var color: Color? {
+        var color: Color {
             switch self {
-            case .system: return nil
-            case .blue: return .blue
-            case .purple: return .purple
-            case .pink: return .pink
-            case .red: return .red
-            case .orange: return .orange
-            case .green: return .green
-            case .graphite: return Color(nsColor: .systemGray)
+            case .system: return PKD.Palette.accent
+            case .blue: return PKD.Palette.vividBlue
             }
         }
     }
@@ -163,7 +150,7 @@ final class AppearanceSettings: ObservableObject {
         glassMode == .native && !Self.nativeGlassSupported ? .standard : glassMode
     }
 
-    var accentColor: Color? { accent.color }
+    var accentColor: Color { accent.color }
 
     var nsAppearance: NSAppearance? {
         switch theme {
@@ -219,11 +206,11 @@ final class AppearanceSettings: ObservableObject {
         }
     }
 
-    var titleFont: Font {
+    var pageTitleFont: Font {
         switch fontScale {
-        case .small: return .system(size: 27)
-        case .standard: return .system(size: 34)
-        case .large: return .system(size: 40)
+        case .small: return .body
+        case .standard: return .title3
+        case .large: return .title2
         }
     }
 

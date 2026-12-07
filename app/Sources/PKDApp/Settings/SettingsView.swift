@@ -7,12 +7,29 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        if model.isReady {
-            SettingsForm(settings: model.settings, model: model)
-        } else {
-            Text("请先在主窗口完成首次设置。")
-                .padding(PKD.Space.xl)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("设置")
+                .font(.system(size: 24, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 28)
+                .padding(.top, 43)
+                .padding(.bottom, PKD.Space.s)
+
+            if model.isReady {
+                SettingsForm(settings: model.settings, model: model)
+            } else {
+                Text("请先在主窗口完成首次设置。")
+                    .padding(PKD.Space.xl)
+                    .pkdWorkspacePanel()
+                    .padding(PKD.Space.m)
+                Spacer(minLength: 0)
+            }
         }
+        .ignoresSafeArea(edges: .top)
+        .frame(width: 600)
+        .frame(minHeight: 500, idealHeight: 700, alignment: .top)
+        .background { PKDCanvas().ignoresSafeArea() }
+        .toolbarBackground(.hidden, for: .windowToolbar)
     }
 }
 
@@ -20,13 +37,13 @@ private struct SettingsForm: View {
     @ObservedObject var settings: SettingsStore
     let model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
-    @StateObject private var loginItem = LoginItemSettings()
+    @StateObject private var loginItem = LoginItemSettings.shared
 
     var body: some View {
         Form {
             appearanceSection
 
-            Section("文件夹") {
+            Section {
                 folderRow("素材库", folder: settings.libraryRoot) {
                     Button("选择…") { chooseLibraryRoot() }
                     Button("恢复默认") {
@@ -42,24 +59,17 @@ private struct SettingsForm: View {
                         NSWorkspace.shared.open(settings.outputRoot)
                     }
                 }
-            }
+            } header: { sectionTitle("文件夹", symbol: "folder") }
 
-            Section("导出模式") {
-                Picker("模式", selection: $settings.exportImagesOnly) {
-                    Text("完整解包").tag(false)
-                    Text("仅导出图片").tag(true)
-                }
-                .pickerStyle(.segmented)
+            Section {
+                PKDChoicePicker(title: "模式", selection: $settings.exportImagesOnly, options: [false, true],
+                                label: { $0 ? "仅导出图片" : "完整解包" })
 
-                Picker("场景导出内容", selection: $settings.sceneImageContent) {
-                    ForEach(SceneImageContent.allCases, id: \.self) { content in
-                        Text(content.title).tag(content)
-                    }
-                }
-                .pickerStyle(.segmented)
+                PKDChoicePicker(title: "场景导出内容", selection: $settings.sceneImageContent,
+                                options: SceneImageContent.allCases, label: \.title)
                 Text("场景图片导出按钮和「仅导出图片」模式使用此设置。整图为静态画面。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
 
                 Picker("重复图片", selection: $settings.imageConflictPolicy) {
                     ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
@@ -76,9 +86,9 @@ private struct SettingsForm: View {
                         NSWorkspace.shared.open(settings.imageExportRoot)
                     }
                 }
-            }
+            } header: { sectionTitle("导出模式", symbol: "square.and.arrow.up") }
 
-            Section("高级解包选项") {
+            Section {
                 Toggle("覆盖已存在的文件", isOn: $settings.overwrite)
                 Toggle("把贴图转换为常见图片格式", isOn: $settings.convertTextures)
                 Toggle("同时保存壁纸信息和预览图", isOn: $settings.copyProjectFiles)
@@ -86,10 +96,10 @@ private struct SettingsForm: View {
                 Toggle("把所有文件放在同一个文件夹", isOn: $settings.flattenOutput)
                 Text("将文件放在同一个文件夹时，壁纸信息和预览图会省略。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+                    .foregroundStyle(PKD.Palette.secondary)
+            } header: { sectionTitle("高级解包选项", symbol: "shippingbox") }
 
-            Section("行为") {
+            Section {
                 Toggle("登录后自动启动", isOn: Binding(
                     get: { loginItem.status == .enabled || loginItem.status == .requiresApproval },
                     set: { loginItem.setEnabled($0) }
@@ -99,12 +109,14 @@ private struct SettingsForm: View {
                     HStack {
                         Text("需要在系统设置中允许后才会自动启动。")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(PKD.Palette.secondary)
                         Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
+                            .pkdPillButton()
+                            .controlSize(.small)
                     }
                 }
                 if let error = loginItem.error {
-                    Text(error).font(.caption).foregroundStyle(.red)
+                    StatusTag(symbol: "exclamationmark.circle.fill", text: error, tint: .red)
                 }
                 Toggle("完成后在 Finder 中显示", isOn: $settings.openFinderWhenDone)
                 Toggle("批量解包前确认", isOn: $settings.confirmBeforeStart)
@@ -118,26 +130,29 @@ private struct SettingsForm: View {
                 }
                 Text("建议保持 1：单个大包解包时内存峰值可达 2–3 GB")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+                    .foregroundStyle(PKD.Palette.secondary)
+            } header: { sectionTitle("行为", symbol: "gearshape") }
 
-            Section("引擎") {
+            Section {
                 LabeledContent("状态") {
                     switch model.engineStatus {
                     case .ok:
-                        Text("可以导出").font(.caption).foregroundStyle(.green)
+                        StatusTag(symbol: "checkmark.circle.fill", text: "可以导出", tint: .green)
                     case .missing:
-                        Text("未找到").font(.caption).foregroundStyle(.red)
+                        StatusTag(symbol: "xmark.circle.fill", text: "未找到", tint: .red)
                     case .broken:
-                        Text("暂时无法导出").font(.caption).foregroundStyle(.orange)
+                        StatusTag(symbol: "exclamationmark.triangle.fill", text: "暂时无法导出", tint: .orange)
                     case .unknown:
-                        Text("检测中…").font(.caption).foregroundStyle(.secondary)
+                        Text("检测中…").font(.caption).foregroundStyle(PKD.Palette.secondary)
                     }
                 }
-            }
+            } header: { sectionTitle("引擎", symbol: "cpu") }
         }
         .formStyle(.grouped)
-        .frame(width: 600, height: 700)
+        .scrollContentBackground(.hidden)
+        .padding(PKD.Space.xxs)
+        .pkdWorkspacePanel()
+        .padding(PKD.Space.xs)
         .onAppear { loginItem.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItem.refresh()
@@ -155,27 +170,31 @@ private struct SettingsForm: View {
 
             Text(FileManager.default.displayName(atPath: folder.path))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .trailing)
 
             actions()
+                .pkdPillButton()
+                .controlSize(.small)
         }
+    }
+
+    private func sectionTitle(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol)
+            .font(.callout.weight(.semibold))
+            .accessibilityAddTraits(.isHeader)
     }
 
     // MARK: - 外观
 
     @ViewBuilder
     private var appearanceSection: some View {
-        Section("外观") {
-            Picker("主题", selection: $appearance.theme) {
-                ForEach(AppearanceSettings.Theme.allCases) { theme in
-                    Text(theme.label).tag(theme)
-                }
-            }
-            .pickerStyle(.segmented)
+        Section {
+            PKDChoicePicker(title: "主题", selection: $appearance.theme,
+                            options: AppearanceSettings.Theme.allCases, label: \.label)
 
             Picker("强调色", selection: $appearance.accent) {
                 ForEach(AppearanceSettings.Accent.allCases) { accent in
@@ -193,21 +212,12 @@ private struct SettingsForm: View {
 
             Text(glassDescription)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
 
-            Picker("界面密度", selection: $appearance.density) {
-                ForEach(AppearanceSettings.Density.allCases) { density in
-                    Text(density.label).tag(density)
-                }
-            }
-            .pickerStyle(.segmented)
-
-            Picker("字号", selection: $appearance.fontScale) {
-                ForEach(AppearanceSettings.FontScale.allCases) { scale in
-                    Text(scale.label).tag(scale)
-                }
-            }
-            .pickerStyle(.segmented)
+            PKDChoicePicker(title: "界面密度", selection: $appearance.density,
+                            options: AppearanceSettings.Density.allCases, label: \.label)
+            PKDChoicePicker(title: "字号", selection: $appearance.fontScale,
+                            options: AppearanceSettings.FontScale.allCases, label: \.label)
 
             Picker("动效", selection: $appearance.motionMode) {
                 ForEach(AppearanceSettings.MotionMode.allCases) { mode in
@@ -221,19 +231,18 @@ private struct SettingsForm: View {
             HStack {
                 Spacer()
                 Button("恢复默认外观") { appearance.reset() }
+                    .pkdPillButton()
+                    .controlSize(.small)
             }
-        }
+        } header: { sectionTitle("外观", symbol: "slider.horizontal.3") }
     }
 
     private var glassDescription: String {
-        if !AppearanceSettings.nativeGlassSupported {
-            return "当前系统低于 macOS 26，玻璃只出现在侧栏与工具栏，由系统绘制。"
-        }
-        switch appearance.glassMode {
+        switch appearance.effectiveGlassMode {
         case .native:
-            return "侧栏、工具栏、检查器由系统绘制 Liquid Glass，任务胶囊带指针悬停响应。"
+            return "使用系统 Liquid Glass 绘制面板和透明按键。"
         case .standard:
-            return "使用标准毛玻璃材质，观感更保守，旧系统上也一致。"
+            return "使用标准材质绘制面板和透明按键。"
         case .off:
             return "关闭半透明效果，全部改为不透明背景。"
         }
@@ -280,11 +289,16 @@ private struct SettingsForm: View {
 }
 
 @MainActor
-private final class LoginItemSettings: ObservableObject {
+final class LoginItemSettings: ObservableObject {
+    static let shared = LoginItemSettings()
+
     @Published private(set) var status = SMAppService.mainApp.status
     @Published private(set) var error: String?
 
-    func refresh() { status = SMAppService.mainApp.status }
+    func refresh() {
+        let current = SMAppService.mainApp.status
+        if current != status { status = current }
+    }
 
     func setEnabled(_ enabled: Bool) {
         error = nil

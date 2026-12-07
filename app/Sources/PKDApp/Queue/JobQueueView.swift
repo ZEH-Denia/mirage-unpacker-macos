@@ -62,17 +62,20 @@ struct JobQueueView: View {
                     }
                 }
                 .listStyle(.inset)
+                .scrollContentBackground(.hidden)
                 .scrollIndicators(.hidden)
+                .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
+                .pkdWorkspacePanel()
+                .padding(.horizontal, PKD.Layout.libraryInset)
+                .padding(.bottom, PKD.Space.m)
             }
         }
     }
 
     private var filterPicker: some View {
-        Picker("任务范围", selection: $display.filter) {
-            ForEach(QueueDisplayOptions.Filter.allCases, id: \.self) { filter in
-                Text(filter.rawValue).tag(filter)
-            }
-        }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 360)
+        PKDChoicePicker(title: "任务范围", selection: $display.filter,
+                        options: QueueDisplayOptions.Filter.allCases, label: \.rawValue, showsTitle: false)
+            .frame(maxWidth: 360)
     }
 
     private var queueActions: some View {
@@ -82,10 +85,11 @@ struct JobQueueView: View {
             Button("清除已结束") { model.queue.removeFinished() }
                 .disabled(!model.queue.jobs.contains { $0.state.isTerminal })
         }
+        .pkdPillButton()
     }
 
     private var header: some View {
-        PageHeader(title: "队列", subtitle: summary, titleFont: appearance.titleFont)
+        PageHeader(title: "队列", subtitle: summary, titleFont: appearance.pageTitleFont)
     }
 
     private var summary: String {
@@ -107,13 +111,13 @@ struct JobRow: View {
                     .lineLimit(1)
                 Text(job.item.sizeText)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
 
                 Spacer()
 
                 Text(statusLabel)
                     .font(.caption)
-                    .foregroundStyle(stateColor)
+                    .foregroundStyle(PKD.Palette.ink)
             }
 
             if job.state.isRunning {
@@ -125,7 +129,7 @@ struct JobRow: View {
             if let resultNote {
                 Text(resultNote)
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(PKD.Palette.secondary)
                     .lineLimit(2)
             }
 
@@ -181,10 +185,9 @@ struct JobRow: View {
 
                 Text(job.durationText)
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(PKD.Palette.tertiary)
             }
-            .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
+            .pkdPillButton()
             .controlSize(.small)
         }
         .padding(.vertical, PKD.Space.xxs)
@@ -216,12 +219,11 @@ struct JobRow: View {
                 Text("跳过 \(report.entriesSkipped)")
             }
             if !report.missingEntries.isEmpty {
-                Text("缺失 \(report.missingEntries.count)")
-                    .foregroundStyle(.orange)
+                StatusTag(symbol: "exclamationmark.triangle.fill", text: "缺失 \(report.missingEntries.count)", tint: .orange)
             }
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(PKD.Palette.secondary)
     }
 
     private var statusLabel: String {
@@ -251,7 +253,7 @@ struct JobRow: View {
         Group {
             switch job.state {
             case .queued:
-                Image(systemName: "clock").foregroundStyle(.secondary)
+                Image(systemName: "clock").foregroundStyle(PKD.Palette.secondary)
             case .inspecting, .running:
                 Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(.blue)
             case .cancelling:
@@ -263,18 +265,9 @@ struct JobRow: View {
             case .failed:
                 Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
             case .cancelled:
-                Image(systemName: "minus.circle").foregroundStyle(.secondary)
+                Image(systemName: "minus.circle").foregroundStyle(PKD.Palette.secondary)
             }
         }
         .font(.callout)
-    }
-
-    private var stateColor: Color {
-        switch job.state {
-        case .succeeded: return .green
-        case .partial: return .yellow
-        case .failed: return .red
-        default: return .secondary
-        }
     }
 }

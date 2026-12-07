@@ -13,6 +13,10 @@ public struct LibraryScanner: @unchecked Sendable {
 
     /// 扫描素材库根目录（只取一层子目录，与 repkg 的目录模式一致）。
     public func scan(root: URL) -> [WallpaperItem] {
+        scan(root: root, typeFilter: .all)
+    }
+
+    public func scan(root: URL, typeFilter: LibraryTypeFilter) -> [WallpaperItem] {
         let keys: [URLResourceKey] = [.isDirectoryKey]
         guard let children = try? fileManager.contentsOfDirectory(
             at: root,
@@ -27,7 +31,9 @@ public struct LibraryScanner: @unchecked Sendable {
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
                 continue
             }
-            items.append(makeItem(folder: folder))
+            let (project, issue) = readProject(in: folder)
+            guard typeFilter.matches(type: project?.type ?? "") else { continue }
+            items.append(makeItem(folder: folder, project: project, projectIssue: issue))
         }
 
         return items.sorted {
@@ -36,36 +42,38 @@ public struct LibraryScanner: @unchecked Sendable {
     }
 
     public func makeItem(folder: URL) -> WallpaperItem {
-        let id = folder.lastPathComponent
-        var issues: [ProjectIssue] = []
+        let (project, issue) = readProject(in: folder)
+        return makeItem(folder: folder, project: project, projectIssue: issue)
+    }
 
-        var project: ProjectJSON?
+    private func readProject(in folder: URL) -> (ProjectJSON?, ProjectIssue?) {
         let projectURL = folder.appendingPathComponent("project.json")
-        if let data = try? Data(contentsOf: projectURL) {
-            do {
-                project = try ProjectJSON.decode(data)
-            } catch {
-                issues.append(.unreadable("project.json 解析失败"))
-            }
-        } else {
-            issues.append(.missing)
+        guard let data = try? Data(contentsOf: projectURL) else { return (nil, .missing) }
+        do {
+            return (try ProjectJSON.decode(data), nil)
+        } catch {
+            return (nil, .unreadable("project.json 解析失败"))
         }
+    }
 
+    private func makeItem(folder: URL, project: ProjectJSON?, projectIssue: ProjectIssue?) -> WallpaperItem {
+        let id = folder.lastPathComponent
         let title = project?.title ?? id
         let type = project?.type ?? ""
+        var issue = projectIssue
 
         // 优先 scene.pkg，否则目录内第一个 *.pkg
         let pkgURL = findPackage(in: folder)
-        if pkgURL == nil {
-            issues.append(.noPackage)
+        if issue == nil, pkgURL == nil {
+            issue = .noPackage
         }
-        if type == "video" {
-            issues.append(.unsupportedType(type))
+        if issue == nil, type == "video" {
+            issue = .unsupportedType(type)
         }
 
         let previewURL = resolvePreview(in: folder, declared: project?.preview)
-        if previewURL == nil, let declared = project?.preview {
-            issues.append(.previewMissing(declared))
+        if issue == nil, previewURL == nil, let declared = project?.preview {
+            issue = .previewMissing(declared)
         }
 
         let pkgSize = pkgURL
@@ -82,7 +90,7 @@ public struct LibraryScanner: @unchecked Sendable {
             contentRating: project?.contentRating ?? "",
             tags: project?.tags ?? [],
             pkgSize: pkgSize,
-            issue: issues.first
+            issue: issue
         )
     }
 
@@ -99,9 +107,8 @@ public struct LibraryScanner: @unchecked Sendable {
         )) ?? []
 
         return contents
-            .filter { $0.pathExtension.lowercased() == "pkg" }
-            .sorted { $0.lastPathComponent < $1.lastPathComponent }
-            .first
+            .lazy.filter { $0.pathExtension.lowercased() == "pkg" }
+            .min { $0.lastPathComponent < $1.lastPathComponent }
     }
 
     private func resolvePreview(in folder: URL, declared: String?) -> URL? {

@@ -85,11 +85,15 @@ public enum LibraryTypeFilter: String, CaseIterable, Identifiable {
     }
 
     public func matches(_ item: WallpaperItem) -> Bool {
+        matches(type: item.type)
+    }
+
+    func matches(type: String) -> Bool {
         switch self {
         case .all: return true
-        case .scene: return item.type == "scene"
-        case .video: return item.type == "video"
-        case .other: return item.type != "scene" && item.type != "video"
+        case .scene: return type == "scene"
+        case .video: return type == "video"
+        case .other: return type != "scene" && type != "video"
         }
     }
 }

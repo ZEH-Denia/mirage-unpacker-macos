@@ -14,28 +14,41 @@ struct FirstRunGuide: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: PKD.Space.l) {
                     header
-                    if showsSettings { setupChoices } else { accessDetails }
+                    Group {
+                        if showsSettings { setupChoices } else { accessDetails }
+                    }
+                    .padding(PKD.Space.m)
+                    .pkdWorkspacePanel()
                 }
                 .frame(maxWidth: 640, alignment: .leading)
                 .padding(PKD.Space.xl)
                 .frame(maxWidth: .infinity)
             }
-            Divider()
             footer
                 .frame(maxWidth: 640)
                 .padding(.horizontal, PKD.Space.xl)
                 .padding(.vertical, PKD.Space.m)
+                .pkdWorkspacePanel()
+                .padding(.horizontal, PKD.Space.m)
                 .frame(maxWidth: .infinity)
+                .padding(.bottom, PKD.Space.m)
         }
         .tint(appearance.accentColor)
         .frame(minWidth: 620, minHeight: 500)
+        .background { PKDCanvas().ignoresSafeArea() }
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+            }
+        }
+        .toolbarBackground(.hidden, for: .windowToolbar)
     }
 
     private var header: some View {
         HStack(spacing: PKD.Space.m) {
             Image(systemName: showsSettings ? "slider.horizontal.3" : "lock.shield")
                 .font(.system(size: 30, weight: .medium))
-                .foregroundStyle(appearance.accentColor ?? Color.accentColor)
+                .foregroundStyle(appearance.accentColor)
                 .frame(width: 44)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: PKD.Space.xs) {
@@ -43,7 +56,7 @@ struct FirstRunGuide: View {
                     .font(.largeTitle.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Text(showsSettings ? "可以在设置里随时修改这些选择。" : "请先了解 PKD 需要访问的本机文件。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
             }
         }
     }
@@ -67,13 +80,13 @@ struct FirstRunGuide: View {
     private func accessRow<Detail: View>(_ title: String, icon: String, @ViewBuilder detail: () -> Detail) -> some View {
         HStack(alignment: .top, spacing: PKD.Space.m) {
             Image(systemName: icon)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
                 .frame(width: 24)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: PKD.Space.xs) {
                 Text(title).font(.headline)
                 detail()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
             }
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -81,24 +94,17 @@ struct FirstRunGuide: View {
 
     private var setupChoices: some View {
         VStack(alignment: .leading, spacing: PKD.Space.m) {
-            Picker("导出模式", selection: $model.firstRunChoices.exportImagesOnly) {
-                Text("完整解包").tag(false)
-                Text("仅导出图片").tag(true)
-            }
-            .pickerStyle(.segmented)
+            PKDChoicePicker(title: "导出模式", selection: $model.firstRunChoices.exportImagesOnly,
+                            options: [false, true], label: { $0 ? "仅导出图片" : "完整解包" })
             Text(model.firstRunChoices.exportImagesOnly ? "将所选图片保存到图片目录。" : "保存壁纸的所有文件。")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
 
-            Picker("场景导出内容", selection: $model.firstRunChoices.sceneImageContent) {
-                ForEach(SceneImageContent.allCases, id: \.self) { content in
-                    Text(content.title).tag(content)
-                }
-            }
-            .pickerStyle(.segmented)
+            PKDChoicePicker(title: "场景导出内容", selection: $model.firstRunChoices.sceneImageContent,
+                            options: SceneImageContent.allCases, label: \.title)
             Text("用于「仅导出图片」模式和场景导出按钮。整图是静态图片。")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
 
             Picker("重复图片", selection: $model.firstRunChoices.imageConflictPolicy) {
                 ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
@@ -118,7 +124,7 @@ struct FirstRunGuide: View {
                 Text(title).font(.headline)
                 Text(FileManager.default.displayName(atPath: choice.wrappedValue.path))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
                     .lineLimit(2)
                     .truncationMode(.middle)
             }
@@ -134,6 +140,7 @@ struct FirstRunGuide: View {
                 if panel.runModal() == .OK, let url = panel.url { choice.wrappedValue = url }
             }
             .accessibilityLabel("选择\(title)")
+            .pkdPillButton()
         }
     }
 
@@ -141,17 +148,19 @@ struct FirstRunGuide: View {
         HStack {
             if showsSettings {
                 Button("返回") { model.returnToFileAccess() }
+                    .pkdPillButton()
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("完成并打开素材库") { model.completeFirstRun() }
-                    .buttonStyle(.borderedProminent)
+                    .pkdPillButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
             } else {
                 Button("不同意并退出") { NSApplication.shared.terminate(nil) }
+                    .pkdPillButton()
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("同意并继续") { model.agreeToFileAccess() }
-                    .buttonStyle(.borderedProminent)
+                    .pkdPillButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
             }
         }

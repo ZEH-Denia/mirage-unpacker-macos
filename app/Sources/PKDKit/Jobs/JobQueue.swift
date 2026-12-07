@@ -27,6 +27,7 @@ public final class JobQueue: ObservableObject {
     private var ticker: Timer?
     private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded(originalImage: URL?), failed(String) }
     private var previewTasks: [UUID: Task<PreviewResult, Never>] = [:]
+    private var imagePreparationTasks: [UUID: Task<ImageExporter.PreparedExport, Never>] = [:]
 
     public init(engineURL: URL?, log: LogSink, temporaryBase: URL? = nil) {
         self.engineURL = engineURL
@@ -77,6 +78,7 @@ public final class JobQueue: ObservableObject {
         }
         job.state = .cancelling
         previewTasks[jobID]?.cancel()
+        imagePreparationTasks[jobID]?.cancel()
         let session = job.session
         Task {
             await session?.cancel()
@@ -346,16 +348,30 @@ public final class JobQueue: ObservableObject {
 
             var completeExportFailure: String?
             if report.verdict.isSuccess, let directory = job.imageExportDirectory {
+                let workDirectory = job.request.outputDirectory
+                let xray = job.xray
+                let content = job.sceneImageContent
+                let image = sceneImage
+                let title = job.item.title
+                let task = Task.detached(priority: .userInitiated) {
+                    ImageExporter.prepare(from: workDirectory, xray: xray, sceneImageContent: content,
+                                          sceneImage: image, sceneImageTitle: title, isCancelled: { Task.isCancelled })
+                }
+                imagePreparationTasks[jobID] = task
+                let prepared = await task.value
+                imagePreparationTasks[jobID] = nil
+                if job.state == .cancelling {
+                    finishCancellation(job, message: "整理待导出图片时已取消")
+                    return
+                }
+
+                // 目标写入与完成回调连续运行，保持归属登记先于同目录的下一次写入。
                 let folderName = directory.lastPathComponent
-                let result = ImageExporter.export(
-                    from: job.request.outputDirectory,
+                let result = ImageExporter.write(
+                    prepared,
                     to: directory.deletingLastPathComponent(),
                     folderName: folderName,
-                    xray: job.xray,
-                    conflictPolicy: job.imageConflictPolicy,
-                    sceneImageContent: job.sceneImageContent,
-                    sceneImage: sceneImage,
-                    sceneImageTitle: job.item.title
+                    conflictPolicy: job.imageConflictPolicy
                 )
                 job.exportedImages = result
 

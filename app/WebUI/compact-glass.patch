@@ -1,0 +1,343 @@
+--- a/src/components/liquid-glass/glass-search.tsx
++++ b/src/components/liquid-glass/glass-search.tsx
+@@ -105,0 +106,4 @@
++  /** Resting height shared by the field, lens and droplets. */
++  height?: number
++  /** Match the regular button's glass while keeping search interactions. */
++  buttonGlass?: boolean
+@@ -109 +113 @@
+-const HEIGHT = 48
++const DEFAULT_HEIGHT = 48
+@@ -249,2 +253,2 @@
+-  tint = 0.74,
+-  blur = 3.5,
++  tint,
++  blur,
+@@ -253,0 +258,2 @@
++  height = DEFAULT_HEIGHT,
++  buttonGlass = false,
+@@ -254,0 +261 @@
++  const HEIGHT = height
+@@ -259 +266,4 @@
+-  const glass = useMemo<GlassOptics>(() => ({ ...OPTICS, ...optics, dark: { ...OPTICS.dark, ...optics?.dark } }), [optics])
++  const glass = useMemo<GlassOptics | undefined>(() => {
++    if (buttonGlass) return optics
++    return { ...OPTICS, ...optics, dark: { ...OPTICS.dark, ...optics?.dark } }
++  }, [buttonGlass, optics])
+@@ -537 +547 @@
+-      style={arrive ? ({ '--glass-search-from': SEARCH.arriveScale, '--glass-search-ms': `${SEARCH.arriveMs}ms` } as CSSProperties) : undefined}
++      style={{ height, ...arrive && { '--glass-search-from': SEARCH.arriveScale, '--glass-search-ms': `${SEARCH.arriveMs}ms` } } as CSSProperties}
+@@ -550 +560,2 @@
+-        className={`group/glass absolute inset-x-0 top-0 h-12 cursor-text rounded-[24px] text-[16px] ${fallback[material]}`}
++        style={{ height, borderRadius: height / 2, fontSize: height < DEFAULT_HEIGHT ? 13 : 16 }}
++        className={`group/glass absolute inset-x-0 top-0 h-12 cursor-text ${fallback[material]}`}
+@@ -553,3 +564,3 @@
+-        <GlassLayer material={material} tint={tint} blur={blur} swell={false} droplet={apart ? 'apart' : 'merged'} restHeight={HEIGHT} optics={glass} />
+-        <div ref={clip} className="absolute inset-x-0 top-0 h-12 overflow-hidden rounded-[inherit]">
+-          <div className="flex h-12 items-center gap-2.5 pl-4 transition-[padding] ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none" style={{ paddingRight: apart ? room + 8 : 14, transitionDuration: `${apart ? time.rowMs : time.rowBackMs}ms` }}>
++        <GlassLayer material={material} tint={tint ?? (buttonGlass ? 0.6 : 0.74)} blur={blur ?? (buttonGlass ? 0 : 3.5)} swell={false} droplet={apart ? 'apart' : 'merged'} restHeight={HEIGHT} optics={glass} />
++        <div ref={clip} style={{ height }} className="absolute inset-x-0 top-0 overflow-hidden rounded-[inherit]">
++          <div className="flex items-center gap-2 pl-3 transition-[padding] ease-[cubic-bezier(.2,.8,.2,1)] motion-reduce:transition-none" style={{ height, paddingRight: apart ? room + 8 : 14, transitionDuration: `${apart ? time.rowMs : time.rowBackMs}ms` }}>
+@@ -673 +684 @@
+-            style={{ right: (droplets.length - 1 - i) * (HEIGHT + GAP), translate: 'var(--glass-drop-x, 0px) 0', scale: 'var(--glass-drop-size, 1)' }}
++            style={{ width: height, height, right: (droplets.length - 1 - i) * (HEIGHT + GAP), translate: 'var(--glass-drop-x, 0px) 0', scale: 'var(--glass-drop-size, 1)' }}
+--- a/src/components/liquid-glass/glass-select.tsx
++++ b/src/components/liquid-glass/glass-select.tsx
+@@ -31,0 +32,2 @@
++  menuWidth?: number
++  staticPointerLight?: boolean
+@@ -35,2 +37,2 @@
+-export function GlassSelect({ label, options, value, defaultValue, onValueChange, placeholder, disabled, name, tempo, className = '' }: GlassSelectProps) {
+-  const popup = useGlassPopup({ matchWidth: true, tempo })
++export function GlassSelect({ label, options, value, defaultValue, onValueChange, placeholder, disabled, name, tempo, menuWidth, staticPointerLight = false, className = '' }: GlassSelectProps) {
++  const popup = useGlassPopup({ matchWidth: menuWidth === undefined, tempo })
+@@ -56 +58 @@
+-          <SelectValue />
++          <SelectValue className="min-w-0 truncate" />
+@@ -64,0 +67,4 @@
++        data-glass-static-pointer={staticPointerLight ? "" : undefined}
++        align={menuWidth === undefined ? undefined : "start"}
++        alignItemWithTrigger={menuWidth === undefined ? undefined : false}
++        style={menuWidth === undefined ? undefined : { width: menuWidth }}
+--- a/src/components/liquid-glass/glass-popup.tsx
++++ b/src/components/liquid-glass/glass-popup.tsx
+@@ -1719 +1719 @@
+-export function useGlassPopup({ matchWidth = false, opening = 'stretch', from = 'top', tempo }: { matchWidth?: boolean; opening?: GlassPopupOpening; from?: GlassPopupFrom; tempo?: GlassTempo } = {}): GlassPopup {
++export function useGlassPopup({ matchWidth = false, opening = 'stretch', from = 'top', tempo = 'quick' }: { matchWidth?: boolean; opening?: GlassPopupOpening; from?: GlassPopupFrom; tempo?: GlassTempo } = {}): GlassPopup {
+--- a/src/components/liquid-glass/controls/RangeSlider.tsx
++++ b/src/components/liquid-glass/controls/RangeSlider.tsx
+@@ -201,6 +201,7 @@
+       >
+         {startIcon !== 'none' && <Icon name={startIcon} size={Math.max(14, trackHeights[size] + 4)} className="relative z-10" />}
+         <SliderTrack
++          data-pkd-zoom-track=""
+           ref={areaRef}
+           onPointerDown={onPointerDown}
+           onPointerMove={onPointerMove}
+--- a/src/components/liquid-glass/controls/glass/runtime.ts
++++ b/src/components/liquid-glass/controls/glass/runtime.ts
+@@ -780,6 +780,7 @@
+     v.lensHy = lens.visible === false ? 0 : lens.hy * lens.stretchY
+     aimLight(v, spec)
+     present(v)
++    if (!v.renders) v.canvas.dataset.glassRendered = ''
+     v.renders++
+     v.renderMs += performance.now() - t0
+   }
+@@ -791,17 +792,18 @@
+     last = now
+     const mixTarget = pointer.active ? 1 : 0
+     const mixBefore = pointer.mix
+-    pointer.mix = reducedMotion.matches ? mixTarget : pointer.mix + (mixTarget - pointer.mix) * Math.min(1, dt * 6)
++    const still = reducedMotion.matches || document.documentElement.dataset.reducedMotion === 'true'
++    pointer.mix = still ? mixTarget : pointer.mix + (mixTarget - pointer.mix) * Math.min(1, dt * 6)
+     if (Math.abs(pointer.mix - mixTarget) < 0.002) pointer.mix = mixTarget
+     const relight = pointer.moved || pointer.mix !== mixBefore
+     pointer.moved = false
+     let running = pointer.mix !== mixTarget
+     for (const v of views) {
+       const spec = v.spec()
+-      const moving = spec.step?.(dt, reducedMotion.matches) ?? false
++      const moving = spec.step?.(dt, still) ?? false
+       if (moving) running = true
+       if (!v.visible) continue
+-      const lit = pointerLight(v, spec, dt, reducedMotion.matches)
++      const lit = pointerLight(v, spec, dt, still)
+       if (lit.moving) running = true
+       if (moving || v.dirty || spec.alwaysRender) {
+         const refresh = v.dirty
+--- a/src/components/liquid-glass/engine.ts
++++ b/src/components/liquid-glass/engine.ts
+@@ -245,0 +246,2 @@
++  /** A fixed input target that receives the cursor light independently of other glass. */
++  pointerArea?: Element
+@@ -1910 +1912,2 @@
+-  const pointer = { x: 0, y: 0, active: false, moved: false, mix: 0 }
++  const pointer = { x: 0, y: 0, active: false, moved: false, mix: 0, area: null as Element | null }
++  let drawnPointerArea: Element | null = null
+@@ -2152 +2155 @@
+-  const aimOf = (m: GlassLens) => {
++  const aimOf = (m: GlassLens, area: Element | null = null) => {
+@@ -2159 +2162 @@
+-    const mix = m.cursorLight ? pointer.mix : 0
++    const mix = m.cursorLight && area === pointer.area ? pointer.mix : 0
+@@ -2651 +2654 @@
+-    const { aim, mix: lightMix } = aimOf(m)
++    const { aim, mix: lightMix } = aimOf(m, v.pointerArea ?? null)
+@@ -2803 +2806 @@
+-    const still = reduced.matches
++    const still = reduced.matches || document.documentElement.dataset.reducedMotion === 'true'
+@@ -2808,0 +2812,2 @@
++    const previousArea = drawnPointerArea
++    drawnPointerArea = pointer.area
+@@ -2841 +2846,3 @@
+-      if (moving || glowing || v.dirty || again || relight) {
++      const area = v.pointerArea ?? null
++      const cursorMoved = relight && (area === pointer.area || area === previousArea)
++      if (moving || glowing || v.dirty || again || cursorMoved) {
+@@ -2897,0 +2905,11 @@
++      if (e.target instanceof Element && e.target.closest('[data-glass-static-pointer]')) {
++        // A static popup highlights rows locally. Clear the old light once.
++        if (pointer.active || pointer.mix !== 0) {
++          pointer.active = false
++          pointer.mix = 0
++          pointer.area = null
++          pointer.moved = true
++          wake()
++        }
++        return
++      }
+@@ -2899,0 +2918 @@
++      pointer.area = e.target instanceof Element ? e.target.closest('[data-glass-pointer-area]') : null
+@@ -2907,0 +2927,2 @@
++    if (pointer.area) pointer.mix = 0
++    pointer.area = null
+--- a/src/components/liquid-glass/glass-card.tsx
++++ b/src/components/liquid-glass/glass-card.tsx
+@@ -21,0 +22,4 @@
++  as?: 'div' | 'span'
++  /** Gentle spring motion for a card that lives inside a fixed button. */
++  interactive?: boolean
++  trigger?: string
+@@ -33 +37 @@
+-} & Omit<HTMLAttributes<HTMLDivElement>, 'children' | 'className'>
++} & Omit<HTMLAttributes<HTMLElement>, 'children' | 'className'>
+@@ -81 +85 @@
+-export function GlassCard({ children, material = 'clear', tint, blur = BLUR, live = false, optics, className = '', style, ...rest }: GlassCardProps) {
++export function GlassCard({ children, as: Tag = 'div', interactive = false, trigger, material = 'clear', tint, blur = BLUR, live = false, optics, className = '', style, ...rest }: GlassCardProps) {
+@@ -109 +113 @@
+-    <div data-glass-host="" className={`${corners} ${fallback[material]} ${className}`} style={{ ...look, ...style }} {...rest}>
++    <Tag data-glass-host="" className={`${corners} ${fallback[material]} ${className}`} style={{ ...look, ...style }} {...rest}>
+@@ -111 +115,3 @@
+-      <GlassLayer material={material} tint={tint ?? TINT} blur={blur} live={live} swell={false} optics={glass} />
++      <GlassLayer material={material} tint={tint ?? TINT} blur={blur} live={live}
++        swell={interactive} pull={false} trigger={trigger} motionScale={interactive ? 0.4 : 1}
++        slack={interactive ? 6 : 0} optics={glass} />
+@@ -115 +121 @@
+-    </div>
++    </Tag>
+--- a/src/components/liquid-glass/glass-layer.tsx
++++ b/src/components/liquid-glass/glass-layer.tsx
+@@ -182,0 +183,2 @@
++  /** Amplitude of the hover and press springs (default 1). */
++  motionScale?: number
+@@ -515,0 +518 @@
++  motionScale = 1,
+@@ -677,0 +681,2 @@
++    const target: HTMLElement = (trigger ? host.closest<HTMLElement>(trigger) : null) ?? host
++    const pointerArea = target.hasAttribute('data-glass-pointer-area') ? target : undefined
+@@ -678,0 +684 @@
++    const bodyScale = (value: number) => Math.min(lerp(1, value, motionScale), maxScale())
+@@ -686 +692,2 @@
+-      button: swell,
++      button: swell && !pointerArea,
++      pointerArea,
+@@ -718,5 +725,6 @@
+-        const target = down ? Math.min(PRESS_SCALE, maxScale()) : hov ? Math.min(HOVER_SCALE, maxScale()) : 1
+-        const a = stepSpring(press, down ? 1 : 0, SPRINGS.press, dt)
+-        const b = stepSpring(growX, hov, SPRINGS.hoverX, dt)
+-        const c = stepSpring(growY, hov, SPRINGS.hoverY, dt)
+-        const d = stepSpring(scale, target, SPRINGS.press, dt)
++        const target = down ? bodyScale(PRESS_SCALE) : hov ? bodyScale(HOVER_SCALE) : 1
++        const motionStep = pointerArea ? dt * 1.5 : dt
++        const a = stepSpring(press, down ? 1 : 0, SPRINGS.press, motionStep)
++        const b = stepSpring(growX, hov, SPRINGS.hoverX, motionStep)
++        const c = stepSpring(growY, hov, SPRINGS.hoverY, motionStep)
++        const d = stepSpring(scale, target, SPRINGS.press, motionStep)
+@@ -838,2 +846,3 @@
+-        const k = lerp(1, Math.min(PRESS_SCALE, maxScale()), p) / s
+-        const grow = (h * HOVER_GROW) / s
++        const k = lerp(1, bodyScale(PRESS_SCALE), p) / s
++        const edgeGrow = pointerArea ? Math.min(h * HOVER_GROW, w * (HOVER_SCALE - 1) / 2) : h * HOVER_GROW
++        const grow = edgeGrow * motionScale / s
+@@ -894 +903 @@
+-        const pc = clamp(press.x)
++        const pc = clamp(press.x * motionScale)
+@@ -1210,2 +1219,2 @@
+-    const onDown = () => {
+-      if (!swell || isDisabled()) return
++    const onDown = (event: PointerEvent) => {
++      if (!swell || isDisabled() || (pointerArea && event.button !== 0)) return
+@@ -1222 +1231,2 @@
+-      dirty()
++      if (pointerArea) engine.wake()
++      else dirty()
+@@ -1227,3 +1237,3 @@
+-      dirty()
+-    }
+-    const target: HTMLElement = (trigger ? host.closest<HTMLElement>(trigger) : null) ?? host
++      if (pointerArea) engine.wake()
++      else dirty()
++    }
+@@ -1298 +1308 @@
+-  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
++  }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull, motionScale])
+--- a/src/components/liquid-glass/glass-action-button.tsx
++++ b/src/components/liquid-glass/glass-action-button.tsx
+@@ -94,0 +95,2 @@
++  /** Set false to keep the arrow inside the button at rest. */
++  separateArrow?: boolean
+@@ -104 +106 @@
+-  size?: 'sm' | 'md' | 'lg'
++  size?: 'xs' | 'sm' | 'md' | 'lg'
+@@ -113,0 +116 @@
++  xs: { host: 'h-[var(--control-compact-height,28px)] pl-3 text-[length:var(--control-font-size,13px)]', drop: 'size-[var(--control-compact-height,28px)] [&_svg]:size-3', apart: 46, merged: 26, cap: 28 },
+@@ -190,0 +194 @@
++  separateArrow = true,
+@@ -201,0 +206 @@
++  const apart = separateArrow && state === 'idle'
+@@ -217 +222 @@
+-    if (!el) return
++    if (!el || !separateArrow) return
+@@ -221 +226 @@
+-  }, [])
++  }, [separateArrow])
+@@ -312 +317 @@
+-      <GlassLayer material={material} tint={tint} droplet={state === 'idle' ? 'apart' : 'merged'} pulse={landed} pulseHold={swollen} />
++      <GlassLayer material={material} tint={tint} droplet={separateArrow ? (apart ? 'apart' : 'merged') : 'none'} pulse={landed} pulseHold={swollen} />
+@@ -318 +323 @@
+-      <span aria-hidden className={`relative -m-4 box-content inline-flex overflow-hidden p-4 transition-[width] ${ease}`} style={{ width: labelWidth, ...LABEL_MASK, ...BEND }}>
++      <span aria-hidden className={`relative -m-4 box-content inline-flex overflow-hidden p-4 transition-[width] ${ease}`} style={{ width: separateArrow ? labelWidth : undefined, ...LABEL_MASK, ...BEND }}>
+@@ -336 +341 @@
+-      <span aria-hidden className={`shrink-0 transition-[width] ${ease}`} style={{ width: state === 'idle' ? s.apart - s.merged : 0 }} />
++      <span aria-hidden className={`shrink-0 transition-[width] ${ease}`} style={{ width: apart ? s.apart - s.merged : 0 }} />
+@@ -338 +343 @@
+-      {state === 'idle' && (
++      {apart && (
+@@ -341 +346 @@
+-      <span aria-hidden data-glass-drop="" className={`pointer-events-none absolute top-0 right-0 flex items-center justify-center transition-[translate] [&_svg]:shrink-0 ${ease} ${s.drop}`} style={{ ...BEND, translate: state === 'idle' ? undefined : `${-MERGED_SHIFT}px` }}>
++      <span aria-hidden data-glass-drop={separateArrow ? "" : undefined} className={`pointer-events-none absolute top-0 right-0 flex items-center justify-center transition-[translate] [&_svg]:shrink-0 ${ease} ${s.drop}`} style={{ ...BEND, translate: apart ? undefined : `${-MERGED_SHIFT}px` }}>
+--- a/src/components/liquid-glass/glass-button.tsx
++++ b/src/components/liquid-glass/glass-button.tsx
+@@ -50 +50 @@
+-  sm: 'h-8 gap-1.5 px-4 text-[13px] [&_svg]:size-3.5',
++  sm: 'h-[var(--control-height,32px)] gap-1.5 px-4 text-[length:var(--control-font-size,13px)] [&_svg]:size-3.5',
+--- a/src/components/liquid-glass/glass-dialog.tsx
++++ b/src/components/liquid-glass/glass-dialog.tsx
+@@ -257,3 +257,3 @@
+-  const layout = stacked ? 'flex-col-reverse' : 'flex-wrap-reverse *:grow *:basis-[calc(50%-5px)]'
+-  return (
+-    <div className={`-mx-2 mt-2.5 flex gap-2.5 ${layout} ${className}`} {...rest}>
++  const layout = stacked ? 'flex-col-reverse' : 'flex-wrap-reverse *:grow *:basis-[calc(50%-4px)]'
++  return (
++    <div data-glass-dialog-footer="" className={`-mx-2 mt-2.5 flex gap-[8px] ${layout} ${className}`} {...rest}>
+--- a/src/components/liquid-glass/glass-tabs.tsx
++++ b/src/components/liquid-glass/glass-tabs.tsx
+@@ -39 +39 @@
+-  sm: 'h-7 px-3 text-xs gap-1.5 [&_svg]:size-3.5',
++  sm: 'h-[var(--control-compact-height,28px)] px-3 text-[length:var(--control-font-size,13px)] gap-1.5 [&_svg]:size-3.5',
+@@ -63 +63 @@
+-      className={`relative isolate inline-flex items-center gap-1 rounded-full bg-black/[0.05] p-1 dark:bg-white/[0.08] ${className}`}
++      className={`relative isolate inline-flex items-center gap-1 rounded-full bg-black/[0.05] dark:bg-white/[0.08] ${size === 'sm' ? 'p-[2px]' : 'p-1'} ${className}`}
+--- a/src/components/liquid-glass/glass-button-group.tsx
++++ b/src/components/liquid-glass/glass-button-group.tsx
+@@ -121 +121 @@
+-  sm: { pad: 'p-0.5', stacked: 'rounded-[16px]' },
++  sm: { pad: 'p-[2px] !border-0', stacked: 'rounded-[16px]' },
+@@ -131 +131 @@
+-  sm: 'h-7 min-w-7 gap-1.5 px-3 text-[13px] [&_svg]:size-3.5',
++  sm: 'h-[var(--control-compact-height,28px)] min-w-[var(--control-compact-height,28px)] gap-1.5 px-3 text-[length:var(--control-font-size,13px)] [&_svg]:size-3.5',
+--- a/src/components/liquid-glass/dom-snapshot.ts
++++ b/src/components/liquid-glass/dom-snapshot.ts
+@@ -680,10 +680,30 @@
+     const drawChildren = () => {
+       const inFlexOrGrid = /flex|grid/.test(style.display)
+       const children: { node: ChildNode; childStyle: CSSStyleDeclaration | null; layer: number; z: number; rect?: DOMRect }[] = []
+-      for (const node of element.childNodes) {
++      const gridRegion = element.hasAttribute('data-glass-snapshot-grid') ? region : undefined
++      const nodes = gridRegion ? element.children : element.childNodes
++      let first = 0
++      if (gridRegion) {
++        // The wallpaper grid holds only auto-placed, stretched cells in row order. Their boxes
++        // stay put during hover (the surface inside the cell moves), so both row edges are sorted.
++        let end = nodes.length
++        while (first < end) {
++          const middle = first + Math.floor((end - first) / 2)
++          if ((nodes[middle] as Element).getBoundingClientRect().bottom <= gridRegion.top) first = middle + 1
++          else end = middle
++        }
++      }
++      for (let i = first; i < nodes.length; i++) {
++        const node = nodes[i]
+         if (!(node instanceof Element)) {
+           children.push({ node, childStyle: null, layer: 1, z: 0 })
+           continue
++        }
++        let rect: DOMRect | undefined
++        if (gridRegion) {
++          rect = node.getBoundingClientRect()
++          if (rect.top >= gridRegion.bottom) break
++          if (isEmpty(rect) || !intersects(rect)) continue
+         }
+         const childStyle = getComputedStyle(node)
+         // Most siblings on the way down to the region lie outside it, and nothing of such a box is
+@@ -691,8 +711,7 @@
+         // out, which takes most of what is read of an element. Kept whatever its box: an element
+         // pinned to the viewport (it is met again at the end, and reported in `found`) and one
+         // without a box of its own (`display: contents`).
+-        let rect: DOMRect | undefined
+-        if (childStyle.position !== 'fixed' && childStyle.position !== 'sticky' && childStyle.display !== 'contents') {
++        if (!rect && childStyle.position !== 'fixed' && childStyle.position !== 'sticky' && childStyle.display !== 'contents') {
+           rect = node.getBoundingClientRect()
+           if (isEmpty(rect) || !intersects(rect)) continue
+         }

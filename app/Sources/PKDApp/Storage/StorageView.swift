@@ -63,7 +63,7 @@ struct StorageView: View {
     }
 
     private var header: some View {
-        PageHeader(title: "存储", subtitle: summaryLine, titleFont: appearance.titleFont) {
+        PageHeader(title: "存储", subtitle: summaryLine, titleFont: appearance.pageTitleFont) {
             HStack(spacing: PKD.Space.xs) {
                 Button(allSelected ? "取消全选" : "全选") {
                     if allSelected {
@@ -77,21 +77,29 @@ struct StorageView: View {
                 Button(role: .destructive) {
                     model.requestTrashSelection()
                 } label: {
-                    Label("移到废纸篓", systemImage: "trash")
+                    Label {
+                        Text("移到废纸篓")
+                    } icon: {
+                        Image(systemName: "trash").foregroundStyle(.red)
+                    }
                 }
                 .disabled(model.selectedStorageItems.isEmpty)
             }
+            .pkdPillButton()
         }
     }
 
     private var warnings: some View {
         VStack(alignment: .leading, spacing: PKD.Space.xxs) {
-            Label("部分文件夹无法安全清理", systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
+            Label {
+                Text("部分文件夹无法安全清理")
+            } icon: {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
+            .font(.callout)
             Text("可以查看只读条目。标记为「可逐项检查」的旧产物仍可单独确认。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
         }
         .padding(.horizontal, PKD.Space.m)
         .padding(.bottom, PKD.Space.s)
@@ -127,7 +135,12 @@ struct StorageView: View {
             section(.orphan)
         }
         .listStyle(.inset)
+        .scrollContentBackground(.hidden)
         .scrollIndicators(.hidden)
+        .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
+        .pkdWorkspacePanel()
+        .padding(.horizontal, PKD.Layout.libraryInset)
+        .padding(.bottom, PKD.Space.m)
     }
 
     /// 只允许选中「可清理」的条目，未知/只读条目不会被全选或误选。
@@ -186,7 +199,7 @@ struct StorageView: View {
                 fromByteCount: items(kind).reduce(0) { $0 + $1.sizeBytes },
                 countStyle: .file
             ))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(PKD.Palette.secondary)
         }
         .font(.caption)
     }
@@ -195,7 +208,7 @@ struct StorageView: View {
         HStack(spacing: PKD.Space.xs) {
             Image(systemName: icon(for: item))
                 .font(.callout)
-                .foregroundStyle(item.isTrashable ? .secondary : .tertiary)
+                .foregroundStyle(item.isTrashable ? PKD.Palette.secondary : PKD.Palette.tertiary)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 1) {
@@ -210,8 +223,8 @@ struct StorageView: View {
                             .font(.caption2)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.blue.opacity(0.14), in: Capsule())
-                            .foregroundStyle(.blue)
+                            .background(PKD.Palette.controlFill, in: Capsule())
+                            .foregroundStyle(PKD.Palette.accent)
                     }
                 }
 
@@ -219,12 +232,12 @@ struct StorageView: View {
                      + (item.modified.map { " · " + Self.dateFormatter.string(from: $0) } ?? "")
                      + (item.isTrashable ? "" : " · 只读"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
 
                 if item.note != nil, !item.isTrashable {
                     Text(item.canReviewLegacy ? "请确认文件夹内容后再清理。" : "该文件夹无法通过 PKD 清理。")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PKD.Palette.secondary)
                         .lineLimit(2)
                 }
 
@@ -243,7 +256,7 @@ struct StorageView: View {
 
             Text(item.sizeText)
                 .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
         }
         .padding(.vertical, PKD.Space.xxs)
         .contentShape(Rectangle())
@@ -251,12 +264,18 @@ struct StorageView: View {
 
     @ViewBuilder
     private func ownershipBadge(_ item: StorageItem) -> some View {
-        Text(item.ownership.label)
-            .font(.caption2)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .background(badgeColor(item).opacity(0.16), in: Capsule())
-            .foregroundStyle(badgeColor(item))
+        HStack(spacing: PKD.Space.xxs) {
+            Circle()
+                .fill(badgeColor(item))
+                .frame(width: 6, height: 6)
+                .accessibilityHidden(true)
+            Text(item.ownership.label)
+                .font(.caption2)
+                .foregroundStyle(PKD.Palette.secondary)
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(PKD.Palette.controlFill, in: Capsule())
     }
 
     private func badgeColor(_ item: StorageItem) -> Color {
@@ -305,6 +324,7 @@ private struct CleanupConfirmSheet: View {
                     .foregroundStyle(.orange)
                 Text(summary.isLegacyReview ? "确认清理旧产物" : "确认清理")
                     .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
             }
 
             Text(summary.headline)
@@ -314,7 +334,7 @@ private struct CleanupConfirmSheet: View {
                  ? "旧产物可能包含你自己加入的文件。请先在 Finder 中核对。文件移到废纸篓后可恢复。"
                  : summary.safetyNote)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: PKD.Space.xs) {
@@ -326,7 +346,7 @@ private struct CleanupConfirmSheet: View {
                         Divider()
                         Text("以下 \(summary.rejectedCount) 项已跳过（状态变化或不符合安全规则）：")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(PKD.Palette.secondary)
                         ForEach(summary.rejectedRows) { row in
                             rowView(row, canReveal: false)
                         }
@@ -335,20 +355,30 @@ private struct CleanupConfirmSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(minHeight: 160, maxHeight: 320)
+            .padding(PKD.Space.s)
+            .pkdWorkspacePanel()
 
             HStack {
                 Text("取消不会移动任何文件。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
                 Spacer()
                 Button("取消") { onCancel() }
                     .keyboardShortcut(.cancelAction)
-                Button("移到废纸篓", role: .destructive) { onConfirm() }
-                    .disabled(plan.items.isEmpty)
+                Button(role: .destructive, action: onConfirm) {
+                    Label {
+                        Text("移到废纸篓")
+                    } icon: {
+                        Image(systemName: "trash").foregroundStyle(.red)
+                    }
+                }
+                .disabled(plan.items.isEmpty)
             }
+            .pkdPillButton()
         }
         .padding(PKD.Space.l)
         .frame(width: 620)
+        .background { PKDCanvas().ignoresSafeArea() }
     }
 
     private func rowView(_ row: StorageCleanupSummary.Row, canReveal: Bool) -> some View {
@@ -363,13 +393,14 @@ private struct CleanupConfirmSheet: View {
                      ? "位于「\(FileManager.default.displayName(atPath: parent.path))」 · \(row.meta)"
                      : "文件夹已变化或无法安全清理。")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PKD.Palette.secondary)
             }
             Spacer()
             if canReveal {
                 Button("在 Finder 中显示") {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
+                .pkdPillButton()
                 .controlSize(.small)
             }
         }

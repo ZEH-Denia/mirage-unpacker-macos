@@ -14,6 +14,7 @@ struct WallpaperCard: View {
     let onTap: () -> Void
 
     @EnvironmentObject private var appearance: AppearanceSettings
+    @EnvironmentObject private var accessibility: AccessibilitySettings
     @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
     @StateObject private var thumbnail = CardThumbnail()
     @StateObject private var hover = HoverState()
@@ -25,28 +26,18 @@ struct WallpaperCard: View {
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                 .overlay { thumbnailView }
                 .overlay(alignment: .topTrailing) { badges }
+                .overlay(alignment: .topLeading) { selectionMark }
                 .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card - 4))
 
             caption
         }
-        .padding(6)
-        .padding(.bottom, 3)
-        .background {
-            if isSelected {
-                RoundedRectangle(cornerRadius: PKD.Radius.card)
-                    .fill(Color.accentColor.opacity(0.14))
-            } else if hover.isHovering {
-                RoundedRectangle(cornerRadius: PKD.Radius.card)
-                    .fill(PKD.Palette.controlFill)
-            }
-        }
+        .padding(PKD.Space.xs)
+        .background(cardFill, in: RoundedRectangle(cornerRadius: PKD.Radius.card))
         .overlay {
-            if isSelected {
-                RoundedRectangle(cornerRadius: PKD.Radius.card)
-                    .strokeBorder(Color.accentColor, lineWidth: 1.5)
-            }
+            RoundedRectangle(cornerRadius: PKD.Radius.card)
+                .strokeBorder(isSelected ? PKD.Palette.accent : PKD.Palette.hairline, lineWidth: isSelected ? 2 : 1)
+                .allowsHitTesting(false)
         }
-        .opacity(item.isExtractable ? 1 : 0.64)
         .animation(animation, value: hover.isHovering)
         .contentShape(RoundedRectangle(cornerRadius: PKD.Radius.card))
         .onTapGesture(perform: onTap)
@@ -63,6 +54,27 @@ struct WallpaperCard: View {
         .task(id: "\(item.id):\(appearance.showThumbnails)") { await loadThumbnail() }
     }
 
+    private var cardFill: Color {
+        if isSelected || hover.isHovering || accessibility.reduceTransparency ||
+            accessibility.increaseContrast || appearance.effectiveGlassMode == .off {
+            return PKD.Palette.card
+        }
+        return PKD.Palette.card.opacity(0.68)
+    }
+
+    @ViewBuilder
+    private var selectionMark: some View {
+        if isSelected {
+            Image(systemName: "checkmark")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(.black.opacity(0.84), in: Circle())
+                .padding(6)
+                .accessibilityHidden(true)
+        }
+    }
+
     private var caption: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.title)
@@ -73,10 +85,10 @@ struct WallpaperCard: View {
             Text(metaLine)
                 .font(.caption)
                 .lineLimit(1)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PKD.Palette.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .frame(minHeight: appearance.density == .standard ? 50 : 32, alignment: .topLeading)
+        .frame(minHeight: appearance.density == .standard ? 44 : 31, alignment: .topLeading)
         .padding(.horizontal, 3)
     }
 
@@ -137,7 +149,7 @@ struct WallpaperCard: View {
             PKD.Palette.card
             Image(systemName: "photo")
                 .font(.title2)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(PKD.Palette.tertiary)
         }
     }
 
@@ -182,11 +194,13 @@ struct WallpaperCard: View {
         HStack(spacing: 3) {
             Image(systemName: symbol)
                 .font(.caption2.weight(.semibold))
+                .foregroundStyle(tint)
             if let text {
-                Text(text).font(.caption2.weight(.medium))
+                Text(text)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white)
             }
         }
-        .foregroundStyle(tint)
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
         .background(.black.opacity(0.45), in: Capsule())

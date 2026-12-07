@@ -26,17 +26,19 @@ struct PKDApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(DevelopmentEnvironment.isDevelopment ? "PKD 开发预览" : "PKD 解包器") {
+        WindowGroup(mainWindowTitle) {
             Group {
                 if model.isReady {
                     RootView()
                 } else {
-                    FirstRunGuide(model: model)
+                    ReferencePane(surface: .firstRun) { FirstRunGuide(model: model) }
                 }
             }
                 .environmentObject(model)
                 .environmentObject(appearance)
                 .environmentObject(accessibility)
+                .foregroundStyle(PKD.Palette.ink)
+                .background { PKDWindowChrome(compactToolbar: !model.isReady, hidesTitle: usesReferenceChrome) }
                 .onAppear { appearance.applyTheme() }
                 .alert(item: $updater.failure) { failure in
                     Alert(
@@ -110,7 +112,7 @@ struct PKDApp: App {
                     Button("全选壁纸") {
                         if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
                             editor.selectAll(nil)
-                        } else {
+                        } else if !ReferenceLibraryView.selectAll(in: NSApp.keyWindow) {
                             model.selectAllInCurrentContext()
                         }
                     }
@@ -180,10 +182,25 @@ struct PKDApp: App {
         }
 
         Settings {
-            SettingsView()
+            ReferencePane(surface: .settings) { SettingsView() }
                 .environmentObject(model)
                 .environmentObject(appearance)
+                .environmentObject(accessibility)
+                .foregroundStyle(PKD.Palette.ink)
+                .tint(appearance.accentColor)
+                .navigationTitle("")
+                .background { PKDWindowChrome(compactToolbar: true, hidesTitle: true) }
         }
+        .windowStyle(.hiddenTitleBar)
+    }
+
+    private var mainWindowTitle: String {
+        if usesReferenceChrome { return "" }
+        return DevelopmentEnvironment.isDevelopment ? "PKD 开发预览" : "PKD 解包器"
+    }
+
+    private var usesReferenceChrome: Bool {
+        ReferenceLibraryView.entryURL(appearance: appearance, accessibility: accessibility) != nil
     }
 }
 
