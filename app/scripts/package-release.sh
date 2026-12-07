@@ -19,6 +19,7 @@ trap 'rm -rf "$STAGING"' EXIT
 # 以 ditto 保留 app bundle 的资源分支、扩展属性和框架符号链接。
 ditto "$APP" "$STAGING/PKD.app"
 codesign --verify --deep --strict "$STAGING/PKD.app"
+bash "$ROOT/scripts/check-release-paths.sh" "$STAGING/PKD.app/Contents/MacOS/PKD"
 ln -s /Applications "$STAGING/Applications"
 
 # 压缩只读磁盘映像可直接挂载安装；Sparkle 也可使用同一个 DMG 更新。

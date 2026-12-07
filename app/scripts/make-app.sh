@@ -43,6 +43,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Framewor
 
 cp "$ROOT/.build/release/PKD" "$APP/Contents/MacOS/PKD"
 chmod +x "$APP/Contents/MacOS/PKD"
+# 只清理待签名副本的调试映射，保留 SwiftPM 构建产物供本地调试。
+xcrun strip -S "$APP/Contents/MacOS/PKD"
 
 # 引擎放在 MacOS/ 而不是 Resources/：便于被 codesign 当作辅助可执行文件一起签名
 cp "$REPO/tools/bin/repkg" "$APP/Contents/MacOS/repkg"

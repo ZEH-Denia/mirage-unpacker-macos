@@ -6,7 +6,7 @@ public struct RepkgLocation: Sendable {
 }
 
 /// 定位 repkg 可执行文件。
-/// 顺序：环境变量 → bundle 内的辅助可执行文件 → 可执行文件同级 → 仓库开发路径。
+/// 顺序：环境变量 → bundle 内的辅助可执行文件 → 可执行文件同级 → 仓库开发路径（仅调试构建）。
 public enum RepkgLocator {
     public static func candidates() -> [RepkgLocation] {
         var list: [RepkgLocation] = []
@@ -23,6 +23,7 @@ public enum RepkgLocator {
             ?? URL(fileURLWithPath: CommandLine.arguments.first ?? "").deletingLastPathComponent()
         list.append(RepkgLocation(url: executableDir.appendingPathComponent("repkg"), source: "可执行文件同级"))
 
+        #if DEBUG
         // 开发期回退：<repo>/tools/bin/repkg（由源码路径反推，仅调试构建有效）
         var repoRoot = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 {
@@ -32,6 +33,7 @@ public enum RepkgLocator {
             url: repoRoot.appendingPathComponent("tools/bin/repkg"),
             source: "开发目录"
         ))
+        #endif
 
         return list
     }
