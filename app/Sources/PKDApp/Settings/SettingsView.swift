@@ -33,6 +33,21 @@ struct SettingsView: View {
     }
 }
 
+struct ExportContentPicker: View {
+    @Binding var selection: SceneImageContent
+
+    var body: some View {
+        Picker("每张壁纸的导出内容", selection: $selection) {
+            ForEach(SceneImageContent.exportChoices, id: \.self) { content in
+                Text(content.title).tag(content)
+            }
+        }
+        .pickerStyle(.radioGroup)
+        .labelsHidden()
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 private struct SettingsForm: View {
     @ObservedObject var settings: SettingsStore
     let model: AppModel
@@ -52,31 +67,7 @@ private struct SettingsForm: View {
                     }
                 }
 
-                folderRow("输出目录", folder: settings.outputRoot) {
-                    Button("选择…") { chooseOutputRoot() }
-                    Button("打开") {
-                        try? FileManager.default.createDirectory(at: settings.outputRoot, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(settings.outputRoot)
-                    }
-                }
-            } header: { sectionTitle("文件夹", symbol: "folder") }
-
-            Section {
-                PKDChoicePicker(title: "模式", selection: $settings.exportImagesOnly, options: [false, true],
-                                label: { $0 ? "仅导出图片" : "完整解包" })
-
-                PKDChoicePicker(title: "场景导出内容", selection: $settings.sceneImageContent,
-                                options: SceneImageContent.allCases, label: \.title)
-                Text("场景图片导出按钮和「仅导出图片」模式使用此设置。整图为静态画面。")
-                    .font(.caption)
-                    .foregroundStyle(PKD.Palette.secondary)
-
-                Picker("重复图片", selection: $settings.imageConflictPolicy) {
-                    ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
-                        Text(policy.title).tag(policy)
-                    }
-                }
-                folderRow("图片目录", folder: settings.imageExportRoot) {
+                folderRow("图片保存位置", folder: settings.imageExportRoot) {
                     Button("选择…") { chooseImageRoot() }
                     Button("打开") {
                         try? FileManager.default.createDirectory(
@@ -86,18 +77,16 @@ private struct SettingsForm: View {
                         NSWorkspace.shared.open(settings.imageExportRoot)
                     }
                 }
-            } header: { sectionTitle("导出模式", symbol: "square.and.arrow.up") }
+            } header: { sectionTitle("文件夹", symbol: "folder") }
 
             Section {
-                Toggle("覆盖已存在的文件", isOn: $settings.overwrite)
-                Toggle("把贴图转换为常见图片格式", isOn: $settings.convertTextures)
-                Toggle("同时保存壁纸信息和预览图", isOn: $settings.copyProjectFiles)
-                    .disabled(settings.flattenOutput)
-                Toggle("把所有文件放在同一个文件夹", isOn: $settings.flattenOutput)
-                Text("将文件放在同一个文件夹时，壁纸信息和预览图会省略。")
-                    .font(.caption)
-                    .foregroundStyle(PKD.Palette.secondary)
-            } header: { sectionTitle("高级解包选项", symbol: "shippingbox") }
+                ExportContentPicker(selection: $settings.sceneImageContent)
+                Picker("重复图片", selection: $settings.imageConflictPolicy) {
+                    ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
+                        Text(policy.title).tag(policy)
+                    }
+                }
+            } header: { sectionTitle("每张壁纸的导出内容", symbol: "square.and.arrow.up") }
 
             Section {
                 Toggle("登录后自动启动", isOn: Binding(
@@ -119,16 +108,16 @@ private struct SettingsForm: View {
                     StatusTag(symbol: "exclamationmark.circle.fill", text: error, tint: .red)
                 }
                 Toggle("完成后在 Finder 中显示", isOn: $settings.openFinderWhenDone)
-                Toggle("批量解包前确认", isOn: $settings.confirmBeforeStart)
+                Toggle("导出前确认", isOn: $settings.confirmBeforeStart)
                 Stepper(
-                    "同时解包任务数：\(settings.maxConcurrentJobs)",
+                    "同时导出的任务数：\(settings.maxConcurrentJobs)",
                     value: $settings.maxConcurrentJobs,
                     in: 1...2
                 )
                 .onChange(of: settings.maxConcurrentJobs) { _, newValue in
                     model.queue.concurrency = newValue
                 }
-                Text("建议保持 1：单个大包解包时内存峰值可达 2–3 GB")
+                Text("建议保持 1。处理大型壁纸时可能需要 2–3 GB 内存。")
                     .font(.caption)
                     .foregroundStyle(PKD.Palette.secondary)
             } header: { sectionTitle("行为", symbol: "gearshape") }
@@ -267,23 +256,10 @@ private struct SettingsForm: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "选择图片目录"
+        panel.prompt = "选择图片保存位置"
         panel.directoryURL = settings.imageExportRoot
         if panel.runModal() == .OK, let url = panel.url {
             settings.imageExportRoot = url
-        }
-    }
-
-    private func chooseOutputRoot() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "选择输出目录"
-        panel.directoryURL = settings.outputRoot
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.outputRoot = url
         }
     }
 }

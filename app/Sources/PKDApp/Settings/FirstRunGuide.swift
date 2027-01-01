@@ -52,7 +52,7 @@ struct FirstRunGuide: View {
                 .frame(width: 44)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: PKD.Space.xs) {
-                Text(showsSettings ? "选择导出设置" : "开始使用 PKD")
+                Text(showsSettings ? "选择导出方式" : "开始使用 PKD")
                     .font(.largeTitle.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                 Text(showsSettings ? "可以在设置里随时修改这些选择。" : "请先了解 PKD 需要访问的本机文件。")
@@ -94,27 +94,11 @@ struct FirstRunGuide: View {
 
     private var setupChoices: some View {
         VStack(alignment: .leading, spacing: PKD.Space.m) {
-            PKDChoicePicker(title: "导出模式", selection: $model.firstRunChoices.exportImagesOnly,
-                            options: [false, true], label: { $0 ? "仅导出图片" : "完整解包" })
-            Text(model.firstRunChoices.exportImagesOnly ? "将所选图片保存到图片目录。" : "保存壁纸的所有文件。")
-                .font(.callout)
-                .foregroundStyle(PKD.Palette.secondary)
-
-            PKDChoicePicker(title: "场景导出内容", selection: $model.firstRunChoices.sceneImageContent,
-                            options: SceneImageContent.allCases, label: \.title)
-            Text("用于「仅导出图片」模式和场景导出按钮。整图是静态图片。")
-                .font(.callout)
-                .foregroundStyle(PKD.Palette.secondary)
-
-            Picker("重复图片", selection: $model.firstRunChoices.imageConflictPolicy) {
-                ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
-                    Text(policy.title).tag(policy)
-                }
-            }
+            Text("每张壁纸的导出内容").font(.headline)
+            ExportContentPicker(selection: $model.firstRunChoices.sceneImageContent)
             Divider()
             directoryRow("素材目录", choice: $model.firstRunChoices.libraryRoot)
-            directoryRow("完整解包目录", choice: $model.firstRunChoices.outputRoot)
-            directoryRow("图片目录", choice: $model.firstRunChoices.imageExportRoot)
+            directoryRow("图片保存位置", choice: $model.firstRunChoices.imageExportRoot)
         }
     }
 

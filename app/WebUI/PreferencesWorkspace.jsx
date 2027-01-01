@@ -18,6 +18,15 @@ function PreferenceRow({ row, firstRun, send }) {
   let content
 
   switch (row.kind) {
+    case "radio":
+      content = <div className="pref-options" role="radiogroup" aria-label={row.title}>
+        {row.options.map(option => <label key={option.value}>
+          <input type="radio" name={row.id} value={option.value}
+            checked={row.value === option.value} onChange={() => set(option.value)}/>
+          <span>{option.label}</span>
+        </label>)}
+      </div>
+      break
     case "tabs":
       content = <>
         <span className="pref-row-title" aria-hidden="true">{row.title}</span>
@@ -125,7 +134,7 @@ function FirstRun({ state, send }) {
   return <main className="prefs-workspace prefs-first-run" aria-labelledby="prefs-title">
     <div className="prefs-scroll">
       <header className="prefs-heading">
-        <h1 id="prefs-title">{setup ? "选择导出设置" : "开始使用 PKD"}</h1>
+        <h1 id="prefs-title">{setup ? "选择导出方式" : "开始使用 PKD"}</h1>
         <p>{setup ? "可以在设置里随时修改这些选择。" : "请先了解 PKD 需要访问的本机文件。"}</p>
       </header>
       {setup ? <Sections sections={state.firstRun} firstRun send={send}/> :

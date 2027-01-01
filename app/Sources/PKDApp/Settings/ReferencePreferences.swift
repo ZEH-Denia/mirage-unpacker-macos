@@ -118,10 +118,10 @@ final class ReferencePreferences {
         }
         behavior += [
             toggle("openFinderWhenDone", "完成后在 Finder 中显示", settings.openFinderWhenDone),
-            toggle("confirmBeforeStart", "批量解包前确认", settings.confirmBeforeStart),
-            Row(id: "maxConcurrentJobs", kind: "count", title: "同时解包任务数",
+            toggle("confirmBeforeStart", "导出前确认", settings.confirmBeforeStart),
+            Row(id: "maxConcurrentJobs", kind: "count", title: "同时导出的任务数",
                 count: settings.maxConcurrentJobs,
-                hint: "建议保持 1：单个大包解包时内存峰值可达 2–3 GB")
+                hint: "建议保持 1。处理大型壁纸时可能需要 2–3 GB 内存。")
         ]
 
         let engine: (String, String?)
@@ -146,17 +146,12 @@ final class ReferencePreferences {
             ]),
             Section(id: "folders", title: "文件夹", rows: [
                 folderRow(.library, url: settings.libraryRoot, extra: "restore"),
-                folderRow(.output, url: settings.outputRoot, extra: "open")
+                folderRow(.images, url: settings.imageExportRoot, extra: "open")
             ]),
-            Section(id: "export", title: "导出模式",
-                    rows: exportRows(settings.exportImagesOnly, settings.sceneImageContent, settings.imageConflictPolicy)
-                        + [folderRow(.images, url: settings.imageExportRoot, extra: "open")]),
-            Section(id: "advanced", title: "高级解包选项", rows: [
-                toggle("overwrite", "覆盖已存在的文件", settings.overwrite),
-                toggle("convertTextures", "把贴图转换为常见图片格式", settings.convertTextures),
-                toggle("copyProjectFiles", "同时保存壁纸信息和预览图", settings.copyProjectFiles, disabled: settings.flattenOutput),
-                toggle("flattenOutput", "把所有文件放在同一个文件夹", settings.flattenOutput,
-                       hint: "将文件放在同一个文件夹时，壁纸信息和预览图会省略。")
+            Section(id: "export", title: "每张壁纸的导出内容", rows: [
+                exportChoice(settings.sceneImageContent),
+                choice("imageConflictPolicy", "重复图片", settings.imageConflictPolicy,
+                       ImageConflictPolicy.allCases, kind: "select", label: { $0.title })
             ]),
             Section(id: "behavior", title: "行为", rows: behavior),
             Section(id: "engine", title: "引擎", rows: [
@@ -167,26 +162,22 @@ final class ReferencePreferences {
 
     private static func firstRunSections(_ choices: SettingsStore.FirstRunChoices) -> [Section] {
         [
-            Section(id: "export", title: "导出设置",
-                    rows: exportRows(choices.exportImagesOnly, choices.sceneImageContent, choices.imageConflictPolicy, initial: true)),
+            Section(id: "export", title: "每张壁纸的导出内容", rows: [exportChoice(choices.sceneImageContent)]),
             Section(id: "folders", title: "文件夹", rows: [
                 folderRow(.library, title: "素材目录", url: choices.libraryRoot),
-                folderRow(.output, title: "完整解包目录", url: choices.outputRoot),
                 folderRow(.images, url: choices.imageExportRoot)
             ])
         ]
     }
 
-    private static func exportRows(_ imageOnly: Bool, _ content: SceneImageContent, _ policy: ImageConflictPolicy, initial: Bool = false) -> [Row] {
-        [
-            Row(id: "exportImagesOnly", kind: "tabs", title: initial ? "导出模式" : "模式",
-                value: imageOnly ? "images" : "package",
-                options: [Choice(value: "package", label: "完整解包"), Choice(value: "images", label: "仅导出图片")],
-                hint: initial ? (imageOnly ? "将所选图片保存到图片目录。" : "保存壁纸的所有文件。") : nil),
-            choice("sceneImageContent", "场景导出内容", content, SceneImageContent.allCases,
-                   hint: "场景图片导出按钮和「仅导出图片」模式使用此设置。整图为静态画面。", label: { $0.title }),
-            choice("imageConflictPolicy", "重复图片", policy, ImageConflictPolicy.allCases, kind: "select", label: { $0.title })
-        ]
+    private static func exportChoice(_ selection: SceneImageContent) -> Row {
+        choice("sceneImageContent", "每张壁纸的导出内容", selection, SceneImageContent.exportChoices,
+               kind: "radio", label: { $0.title })
+    }
+
+    private static func exportChoiceValue(_ raw: Any?) -> SceneImageContent? {
+        guard let value = raw as? String else { return nil }
+        return SceneImageContent.exportChoices.first { $0.rawValue == value }
     }
 
     private static func choice<Value: RawRepresentable>(
@@ -219,15 +210,11 @@ final class ReferencePreferences {
         case "fontScale": assign(value, on: appearance, at: \.fontScale)
         case "motionMode": assign(value, on: appearance, at: \.motionMode)
         case "showThumbnails": assignBool(value, on: appearance, at: \.showThumbnails)
-        case "exportImagesOnly":
-            if let mode = exportMode(value), settings.exportImagesOnly != mode { settings.exportImagesOnly = mode }
-        case "sceneImageContent": assign(value, on: settings, at: \.sceneImageContent)
+        case "sceneImageContent":
+            if let next = exportChoiceValue(value), settings.sceneImageContent != next {
+                settings.sceneImageContent = next
+            }
         case "imageConflictPolicy": assign(value, on: settings, at: \.imageConflictPolicy)
-        case "overwrite": assignBool(value, on: settings, at: \.overwrite)
-        case "convertTextures": assignBool(value, on: settings, at: \.convertTextures)
-        case "copyProjectFiles":
-            if !settings.flattenOutput { assignBool(value, on: settings, at: \.copyProjectFiles) }
-        case "flattenOutput": assignBool(value, on: settings, at: \.flattenOutput)
         case "openFinderWhenDone": assignBool(value, on: settings, at: \.openFinderWhenDone)
         case "confirmBeforeStart": assignBool(value, on: settings, at: \.confirmBeforeStart)
         case "maxConcurrentJobs":
@@ -245,21 +232,11 @@ final class ReferencePreferences {
 
     private static func setFirstRun(_ key: String, value: Any?, model: AppModel) {
         switch key {
-        case "exportImagesOnly":
-            if let mode = exportMode(value), model.firstRunChoices.exportImagesOnly != mode {
-                model.firstRunChoices.exportImagesOnly = mode
+        case "sceneImageContent":
+            if let next = exportChoiceValue(value), model.firstRunChoices.sceneImageContent != next {
+                model.firstRunChoices.sceneImageContent = next
             }
-        case "sceneImageContent": assign(value, on: model, at: \.firstRunChoices.sceneImageContent)
-        case "imageConflictPolicy": assign(value, on: model, at: \.firstRunChoices.imageConflictPolicy)
         default: break
-        }
-    }
-
-    private static func exportMode(_ value: Any?) -> Bool? {
-        switch value as? String {
-        case "images": return true
-        case "package": return false
-        default: return nil
         }
     }
 
@@ -277,14 +254,12 @@ final class ReferencePreferences {
 
     private enum Folder: String {
         case library
-        case output
         case images
 
         var title: String {
             switch self {
             case .library: return "素材库"
-            case .output: return "输出目录"
-            case .images: return "图片目录"
+            case .images: return "图片保存位置"
             }
         }
 
@@ -292,7 +267,6 @@ final class ReferencePreferences {
         func currentPath(in settings: SettingsStore) -> URL {
             switch self {
             case .library: return settings.libraryRoot
-            case .output: return settings.outputRoot
             case .images: return settings.imageExportRoot
             }
         }
@@ -301,7 +275,6 @@ final class ReferencePreferences {
         func setPath(_ url: URL, in settings: SettingsStore) {
             switch self {
             case .library: settings.libraryRoot = url
-            case .output: settings.outputRoot = url
             case .images: settings.imageExportRoot = url
             }
         }
@@ -309,7 +282,6 @@ final class ReferencePreferences {
         var initialPath: WritableKeyPath<SettingsStore.FirstRunChoices, URL> {
             switch self {
             case .library: return \.libraryRoot
-            case .output: return \.outputRoot
             case .images: return \.imageExportRoot
             }
         }
