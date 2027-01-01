@@ -14,6 +14,7 @@ private actor PreviewPixelReader {
 /// In particular, 1:1 always means one physical pixel per unscaled image pixel.
 @MainActor
 final class NativeImageZoom: ObservableObject {
+    private var loadRevision: UInt64 = 0
     @Published private(set) var pixels: GalleryPixelImage?
     @Published private(set) var pixelScale: CGFloat?
     @Published private(set) var error: String?
@@ -66,14 +67,15 @@ final class NativeImageZoom: ObservableObject {
 
     func resize(_ size: CGSize, displayScale: CGFloat) {
         let scale = max(1, displayScale)
+        guard viewport != size || backing != scale else { return }
         if backing != scale { backing = scale }
         if viewport != size { viewport = size }
         if let pixelScale { setScale(pixelScale) }
     }
 
     func adjust(_ factor: CGFloat) { setScale((pixelScale ?? fitScale) * factor) }
-    func fit() { pixelScale = nil }
-    func actualSize() { if pixels?.reduced == false { pixelScale = 1 } }
+    func fit() { if pixelScale != nil { pixelScale = nil } }
+    func actualSize() { if pixels?.reduced == false, pixelScale != 1 { pixelScale = 1 } }
     func toggleSize() {
         if pixelScale == nil { actualSize() } else { fit() }
     }
@@ -91,23 +93,25 @@ final class NativeImageZoom: ObservableObject {
     }
 
     func reset() {
-        renderedURL = nil
-        pixels = nil
-        error = nil
+        loadRevision &+= 1
+        if renderedURL != nil { renderedURL = nil }
+        if pixels != nil { pixels = nil }
+        if error != nil { error = nil }
         fit()
     }
 
     func load(_ url: URL, in directory: URL) async {
         guard !Task.isCancelled else { return }
         reset()
+        let revision = loadRevision
         renderedURL = url
         do {
             let frame = try await PreviewPixelReader.shared.read(url, in: directory)
             try Task.checkCancellation()
-            guard renderedURL == url else { return }
+            guard revision == loadRevision else { return }
             pixels = frame
         } catch {
-            guard !Task.isCancelled, renderedURL == url else { return }
+            guard !Task.isCancelled, revision == loadRevision else { return }
             self.error = error.localizedDescription
         }
     }
@@ -181,6 +185,9 @@ struct NativeImageCanvas: View {
     let previous: (() -> Void)?
     let next: (() -> Void)?
     var status: String? = "正在读取图片…"
+    // Independent from zoom.pixels: a provisional image must never enable 1:1 or sharing.
+    var artwork: CGImage? = nil
+    var reduceMotion = false
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorSchemeContrast) private var contrast
     @State private var pinchBase: CGFloat?
@@ -191,11 +198,12 @@ struct NativeImageCanvas: View {
             ZStack {
                 Color(nsColor: .windowBackgroundColor)
                 if let pixels = zoom.pixels {
+                    let size = zoom.displayedSize
                     ScrollView([.horizontal, .vertical]) {
                         Image(decorative: pixels.image, scale: 1, orientation: pixels.displayOrientation)
                             .resizable()
                             .interpolation(zoom.pixelScale == 1 ? .none : .high)
-                            .frame(width: zoom.displayedSize.width, height: zoom.displayedSize.height)
+                            .frame(width: size.width, height: size.height)
                             .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
                             .contentShape(Rectangle())
                             .onTapGesture(count: 2) { zoom.toggleSize() }
@@ -214,6 +222,19 @@ struct NativeImageCanvas: View {
                             }
                             .onEnded { _ in pinchBase = nil }
                     )
+                    // Present the full image underneath the fading poster without blank frames.
+                    .transition(.identity)
+                } else if let artwork {
+                    Image(decorative: artwork, scale: 1)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityElement()
+                        .accessibilityLabel("\(title)，自带预览")
+                        .accessibilityValue(status ?? "")
+                        .accessibilityIdentifier("preview.artwork")
+                        .transition(.opacity)
+                        .zIndex(1)
                 } else if let error = zoom.error {
                     ContentUnavailableView("无法显示原图", systemImage: "photo", description: Text(error))
                 } else if let status {
@@ -223,8 +244,9 @@ struct NativeImageCanvas: View {
                     if let previous { stepButton("上一张", symbol: "chevron.left", key: .leftArrow, action: previous) }
                     Spacer(minLength: 0)
                     if let next { stepButton("下一张", symbol: "chevron.right", key: .rightArrow, action: next) }
-                }.padding(.horizontal, 16)
+                }.padding(.horizontal, 16).zIndex(2)
             }
+            .animation(artwork != nil && !reduceMotion ? .easeOut(duration: 0.14) : nil, value: zoom.pixels != nil)
             .onChange(of: geometry.size, initial: true) { _, size in zoom.resize(size, displayScale: displayScale) }
             .onChange(of: displayScale) { _, scale in zoom.resize(geometry.size, displayScale: scale) }
             .onChange(of: zoom.renderedURL, initial: true) { _, _ in

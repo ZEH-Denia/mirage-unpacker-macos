@@ -1,7 +1,26 @@
 import AppKit
+import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import PKDKit
+
+/// Decode only a bounded first frame. A separate reader lets this image appear even
+/// while a previous wallpaper is still unwinding a full-size ImageIO request.
+actor PreviewArtwork {
+    static let shared = PreviewArtwork()
+
+    func load(for item: WallpaperItem) -> CGImage? {
+        guard !Task.isCancelled, let file = PreviewComparison.reference(for: item),
+              (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false,
+              let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...16_384).contains(width), (1...16_384).contains(height),
+              width * height <= 134_000_000, !Task.isCancelled else { return nil }
+        return ThumbnailLoader.thumbnail(for: file, maxPixel: 1280)
+    }
+}
 
 /// The item's identity owns the decoded frame, tools and temporary package lease.
 struct ImmersivePreview: View {
@@ -20,6 +39,8 @@ private struct PreviewStage: View {
     @Environment(\.colorScheme) private var scheme
     @StateObject private var zoom = NativeImageZoom()
     @State private var package: PackagePreview?
+    @State private var expandedPackage: PackagePreview?
+    @State private var artwork: CGImage?
     @State private var stage = "正在打开壁纸包…"
     @State private var failure: String?
     @State private var attempt = UUID()
@@ -36,6 +57,9 @@ private struct PreviewStage: View {
         return scene
     }
     private var subtitle: String {
+        if artwork != nil, zoom.pixels == nil, failure == nil {
+            return "自带预览 · \(stage)"
+        }
         if zoom.pixels != nil {
             if currentScene != nil { return zoom.metadata }
             let isReference = package?.referenceURL == zoom.renderedURL || package == nil
@@ -49,7 +73,9 @@ private struct PreviewStage: View {
             zoom: zoom, title: item.title,
             previous: model.canStepPreview(-1) ? { model.stepPreview(-1) } : nil,
             next: model.canStepPreview(1) ? { model.stepPreview(1) } : nil,
-            status: failure == nil ? stage : nil
+            status: failure == nil ? stage : nil,
+            artwork: failure == nil ? artwork : nil,
+            reduceMotion: appearance.reducesMotion(system: reduceMotion)
         )
         .overlay {
             if let failure, zoom.pixels == nil, zoom.error == nil {
@@ -85,7 +111,7 @@ private struct PreviewStage: View {
             return .handled
         }
         .contextMenu {
-            if let package { tools(package); Divider() }
+            if let package = expandedPackage ?? package { tools(package); Divider() }
             favoriteButton
             Button("返回素材库", systemImage: "chevron.backward") { model.closePreview() }
         }
@@ -93,13 +119,23 @@ private struct PreviewStage: View {
         .toolbar { previewToolbar }
         .toolbarBackground(scheme == .light ? Color.white : Color(nsColor: .windowBackgroundColor), for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
+        .task(id: attempt) {
+            let current = attempt
+            guard artwork == nil, let frame = await PreviewArtwork.shared.load(for: item),
+                  !Task.isCancelled, current == attempt, zoom.pixels == nil, failure == nil else { return }
+            artwork = frame
+        }
         .task(id: attempt) { await open() }
         .onDisappear {
+            // Invalidate any stage callbacks already queued on the main actor.
+            attempt = UUID()
             package = nil
+            expandedPackage = nil
+            artwork = nil
             zoom.reset()
         }
         .sheet(isPresented: $showingFiles) {
-            if let package {
+            if let package = expandedPackage ?? package {
                 PackagePreviewView(item: item, engineURL: model.queue.engineURL,
                                    cleanStaticLayers: model.batch.cleanStaticLayers,
                                    quality: model.batch.quality,
@@ -107,7 +143,9 @@ private struct PreviewStage: View {
                                    xrayComparison: { normal, xray in
                                        AnyView(XRayComparisonView(normalURL: normal, xrayURL: xray))
                                    },
-                                   existingPreview: package)
+                                   existingPreview: package.deferredAssets ? nil : package,
+                                   packageInfoCache: model.packageInfoCache,
+                                   didExpand: { expandedPackage = $0 })
             }
         }
         .sheet(isPresented: $comparing) {
@@ -171,7 +209,8 @@ private struct PreviewStage: View {
     private var previewTitle: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.title).font(.headline).truncationMode(.middle)
-            Text(model.exportFeedback ?? subtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text(model.exportFeedback ?? subtitle)
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary).truncationMode(.middle)
         }
         .lineLimit(1)
         .frame(width: compact ? 146 : min(240, width * 0.18), alignment: .leading)
@@ -210,11 +249,16 @@ private struct PreviewStage: View {
             Text(item.title).font(.headline).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             Text("\(item.typeLabel) · \(item.sizeText)").foregroundStyle(.secondary)
             if zoom.pixels != nil { Text(subtitle).monospacedDigit() }
-            if let package {
+            if let package = expandedPackage ?? package {
                 Divider()
                 tools(package)
-                Text("\(package.images.count) 张图片 · \(package.originals.count) 个原始文件")
-                    .font(.caption).foregroundStyle(.secondary)
+                if package.deferredAssets {
+                    Text("打开包内文件时加载全部素材。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("\(package.images.count) 张图片 · \(package.originals.count) 个原始文件")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Divider()
                 ViewThatFits(in: .vertical) {
                     details(package).fixedSize(horizontal: false, vertical: true)
@@ -235,7 +279,7 @@ private struct PreviewStage: View {
     private func details(_ package: PackagePreview) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(package.sceneSummary)
-            if package.referenceURL != nil, package.sceneURL != nil {
+            if package.referenceURL != nil, currentScene != nil {
                 Text(package.comparison.summary)
             }
             if zoom.pixels?.animated == true { Text("大图显示首帧，可在包内文件中播放动画。") }
@@ -259,7 +303,7 @@ private struct PreviewStage: View {
 
     @ViewBuilder private func tools(_ package: PackagePreview) -> some View {
         filesButton
-        if package.referenceURL != nil, package.sceneURL != nil {
+        if package.referenceURL != nil, currentScene != nil {
             Button("与自带预览对比…", systemImage: "rectangle.split.2x1") {
                 showingInfo = false
                 comparing = true
@@ -278,6 +322,7 @@ private struct PreviewStage: View {
     }
 
     private func retry() {
+        expandedPackage = nil
         package = nil
         zoom.reset()
         failure = nil
@@ -290,9 +335,11 @@ private struct PreviewStage: View {
         do {
             let result = try await PackagePreview.open(item: item, engineURL: model.queue.engineURL,
                                                        cleanStaticLayers: model.batch.cleanStaticLayers,
-                                                       quality: model.batch.quality) { message in
+                                                       quality: model.batch.quality,
+                                                       purpose: .display,
+                                                       packageInfoCache: model.packageInfoCache) { message in
                 Task { @MainActor in
-                    if attempt == current && package == nil && failure == nil { stage = message }
+                    if attempt == current && package == nil && failure == nil && stage != message { stage = message }
                 }
             }
             try Task.checkCancellation()
@@ -302,11 +349,13 @@ private struct PreviewStage: View {
             if let scene = result.sceneURL {
                 await zoom.load(scene, in: scene.deletingLastPathComponent())
                 try Task.checkCancellation()
+                guard current == attempt else { return }
                 if zoom.pixels != nil { return }
             }
             if let file = result.referenceURL ?? result.images.first?.image?.url {
                 await zoom.load(file, in: file.deletingLastPathComponent())
                 try Task.checkCancellation()
+                guard current == attempt else { return }
                 if zoom.pixels != nil {
                     failure = result.referenceURL == nil ? "整图不可用，当前显示包内素材。" : "整图不可用，当前显示自带预览。"
                 } else {
@@ -320,7 +369,7 @@ private struct PreviewStage: View {
             let reference = await Task.detached { [item] in PreviewComparison.reference(for: item) }.value
             guard !Task.isCancelled, current == attempt else { return }
             if let reference { await zoom.load(reference, in: item.folderURL) }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current == attempt else { return }
             failure = zoom.pixels == nil ? error.localizedDescription : "只显示自带预览。\(error.localizedDescription)"
         }
     }

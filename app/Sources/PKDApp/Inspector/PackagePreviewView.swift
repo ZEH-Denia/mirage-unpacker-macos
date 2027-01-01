@@ -13,6 +13,8 @@ struct PackagePreviewView: View {
     var xrayComparison: ((URL, URL) -> AnyView)? = nil
     // Keep one temporary output lease while switching between the canvas and its file browser.
     var existingPreview: PackagePreview? = nil
+    var packageInfoCache: PackageInfoCache? = nil
+    var didExpand: ((PackagePreview) -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var preview: PackagePreview?
@@ -52,9 +54,11 @@ struct PackagePreviewView: View {
             }.padding()
             Divider()
             if let preview {
-                workspace(preview)
+                let rows = visibleRows(preview)
+                let visibleIDs = Set(rows.map(\.id))
+                workspace(preview, rows: rows, visibleIDs: visibleIDs)
                 Divider()
-                footer(preview)
+                footer(preview, visible: visibleIDs)
             } else if let error {
                 ContentUnavailableView {
                     Label("无法打开预览", systemImage: "exclamationmark.triangle")
@@ -128,9 +132,8 @@ struct PackagePreviewView: View {
         }
     }
 
-    private func workspace(_ preview: PackagePreview) -> some View {
-        let rows = visibleRows(preview)
-        let visibleIDs = Set(rows.map(\.id))
+    private func workspace(_ preview: PackagePreview, rows: [PackagePreview.Asset],
+                           visibleIDs: Set<String>) -> some View {
         let allSelected = visibleIDs.isSubset(of: selected)
         let active = rows.first { $0.id == focus } ?? rows.first
         return HSplitView {
@@ -146,8 +149,7 @@ struct PackagePreviewView: View {
                 TextField("搜索文件名或图层", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: query) { _, _ in
-                        let filtered = visibleRows(preview)
-                        if !filtered.contains(where: { $0.id == focus }) { focus = filtered.first?.id }
+                        if !visibleIDs.contains(focus ?? "") { focus = rows.first?.id }
                     }
                 Text("点文件查看预览，勾选后才会保存。")
                     .font(.callout).foregroundStyle(.secondary)
@@ -224,10 +226,9 @@ struct PackagePreviewView: View {
         }
     }
 
-    private func footer(_ preview: PackagePreview) -> some View {
-        let raw = preview.originals.filter { selected.contains($0.id) }.count
-        let visible = Set(visibleRows(preview).map(\.id))
-        let hiddenCount = selected.subtracting(visible).count
+    private func footer(_ preview: PackagePreview, visible: Set<String>) -> some View {
+        let raw = selected.isEmpty ? 0 : preview.originals.reduce(0) { $0 + (selected.contains($1.id) ? 1 : 0) }
+        let hiddenCount = selected.reduce(0) { $0 + (visible.contains($1) ? 0 : 1) }
         return VStack(alignment: .leading, spacing: 10) {
             if hiddenCount > 0 {
                 HStack {
@@ -265,21 +266,24 @@ struct PackagePreviewView: View {
         let current = attempt
         do {
             let result: PackagePreview
-            if let existingPreview {
+            if let existingPreview, !existingPreview.deferredAssets {
                 result = existingPreview
             } else {
-                result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers, quality: quality) { message in
+                result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers,
+                                                       quality: quality, packageInfoCache: packageInfoCache) { message in
                     Task { @MainActor in
-                        if attempt == current && preview == nil { stage = message }
+                        if attempt == current && preview == nil && stage != message { stage = message }
                     }
                 }
             }
             try Task.checkCancellation()
+            guard current == attempt else { return }
+            if existingPreview == nil { didExpand?(result) }
             originals = result.images.isEmpty
             focus = result.images.first?.id ?? result.originals.first?.id
             preview = result
         } catch {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, current == attempt else { return }
             self.error = error.localizedDescription
         }
     }
