@@ -1,0 +1,112 @@
+diff --git a/RePKG/Command/Extract.cs b/RePKG/Command/Extract.cs
+index a0dff51..1fc19bd 100644
+--- a/RePKG/Command/Extract.cs
++++ b/RePKG/Command/Extract.cs
+@@ -207,2 +207,3 @@ namespace RePKG.Command
+
++            using var encoders = new AnimationEncoders();
+             // Get output directory
+@@ -228,4 +229,5 @@ namespace RePKG.Command
+             {
+-                ExtractEntry(entry, ref outputDirectory);
++                ExtractEntry(entry, ref outputDirectory, encoders);
+             }
++            encoders.Wait();
+
+@@ -278,3 +280,3 @@ namespace RePKG.Command
+         [SuppressMessage("ReSharper", "AssignNullToNotNullAttribute")]
+-        private static void ExtractEntry(PackageEntry entry, ref string outputDirectory)
++        private static void ExtractEntry(PackageEntry entry, ref string outputDirectory, AnimationEncoders encoders)
+         {
+@@ -283,2 +285,7 @@ namespace RePKG.Command
+
++            // A raw GIF or metadata entry could share an earlier conversion's destination.
++            if (entry.Extension.Equals(".gif", StringComparison.OrdinalIgnoreCase) ||
++                entry.Extension.Equals(".tex-json", StringComparison.OrdinalIgnoreCase))
++                encoders.Wait();
++
+             // save raw
+@@ -317,2 +324,63 @@ namespace RePKG.Command
+
++            encoders.Submit(tex, filePathWithoutExtension);
++        }
++
++        // One optional background encoder. Package reads and raw writes stay
++        // ordered, and the process cannot announce Done until both encoders finish.
++        private sealed class AnimationEncoders : IDisposable
++        {
++            private readonly bool enabled = Environment.GetEnvironmentVariable("PKD_ANIMATION_WORKERS") == "2";
++            private System.Threading.Tasks.Task pending;
++            private string pendingName;
++
++            public void Wait()
++            {
++                pending?.GetAwaiter().GetResult();
++                pending = null;
++                pendingName = null;
++            }
++
++            public void Dispose() => Wait();
++
++            private bool CanOverlap(ITex tex)
++            {
++                if (!enabled || !tex.IsGif || tex.FrameInfoContainer == null) return false;
++                var clip = tex.FrameInfoContainer;
++                if (clip.Frames.Count < 2 || clip.Frames.Count > 128 ||
++                    clip.GifWidth <= 0 || clip.GifWidth > 4096 || clip.GifHeight <= 0 || clip.GifHeight > 4096 ||
++                    (long)clip.GifWidth * clip.GifHeight * clip.Frames.Count > 64_000_000) return false;
++                long pixels = 0;
++                foreach (var atlas in tex.ImagesContainer.Images)
++                {
++                    var map = atlas.FirstMipmap;
++                    if (map == null || map.Width <= 0 || map.Width > 4096 || map.Height <= 0 || map.Height > 4096)
++                        return false;
++                    pixels += (long)map.Width * map.Height;
++                    if (pixels > 80_000_000) return false;
++                }
++                return true;
++            }
++
++            public void Submit(ITex tex, string path)
++            {
++                if (!CanOverlap(tex))
++                {
++                    Wait();
++                    SaveConverted(tex, path);
++                    return;
++                }
++                string name = Path.GetFileName(path).Normalize();
++                if (pending != null && (pending.IsCompleted ||
++                    String.Equals(pendingName, name, StringComparison.OrdinalIgnoreCase))) Wait();
++                if (pending == null)
++                {
++                    pendingName = name;
++                    pending = System.Threading.Tasks.Task.Run(() => SaveConverted(tex, path));
++                }
++                else SaveConverted(tex, path);
++            }
++        }
++
++        private static void SaveConverted(ITex tex, string filePathWithoutExtension)
++        {
+             try
+@@ -437,2 +505,13 @@ namespace RePKG.Command
+         {
++            // Only an isolated static-scene work directory may request one frame.
++            // Keep the normal GIF encoder, crop, rotation and per-frame palette.
++            if (_options.TexDirectory && _options.StaticFrame && tex.IsGif)
++            {
++                var frames = tex.FrameInfoContainer.Frames;
++                if (frames.Count == 0)
++                    throw new InvalidDataException("Animation has no frames");
++                var first = frames[0];
++                frames.Clear();
++                frames.Add(first);
++            }
+             var format = _texToImageConverter.GetConvertedFormat(tex);
+@@ -482,2 +561,5 @@ namespace RePKG.Command
+
++        [Option("static-frame", HelpText = "In texture-directory mode, encode only frame zero for a static scene.")]
++        public bool StaticFrame { get; set; }
++
+         [Option('s', "singledir", HelpText =

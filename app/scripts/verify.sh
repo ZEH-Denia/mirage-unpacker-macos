@@ -201,7 +201,7 @@ else
   for spec in \
     "LogSink 生命周期|23|fault-logsink-tests.sh" \
     "更新恢复状态机|25|fault-update-recovery-tests.sh" \
-    "进程 supervisor|12|fault-supervisor-tests.sh" \
+    "进程 supervisor|15|fault-supervisor-tests.sh" \
     "临时目录回收|14|fault-temp-cleanup-tests.sh" \
     "JobQueue 临时租约|19|fault-jobqueue-temp-tests.sh" \
     "并发生命周期|11|fault-concurrency-tests.sh"; do

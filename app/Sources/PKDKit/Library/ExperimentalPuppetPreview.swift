@@ -96,6 +96,23 @@ public enum ExperimentalPuppetPreview {
 
     public static func renderDetailed(in directory: URL, flattenSingleLayerAlpha: Bool = false,
                                       quality: SceneRenderQuality = .high, cleanStaticLayers: Bool = true) throws -> SceneRenderOutcome {
+        try resolveScene(in: directory, flattenSingleLayerAlpha: flattenSingleLayerAlpha,
+                         quality: quality, cleanStaticLayers: cleanStaticLayers, collect: nil)
+    }
+
+    /// Use the renderer's own visibility, scripted-sprite, material and mask resolution.
+    /// Stop before allocating a canvas. An unresolved input needs the regular full decode.
+    static func requiredTextures(in directory: URL, quality: SceneRenderQuality,
+                                 cleanStaticLayers: Bool) throws -> Set<URL> {
+        var files = Set<URL>()
+        _ = try resolveScene(in: directory, flattenSingleLayerAlpha: true, quality: quality,
+                             cleanStaticLayers: cleanStaticLayers) { files.insert($0) }
+        return files
+    }
+
+    private static func resolveScene(in directory: URL, flattenSingleLayerAlpha: Bool,
+                                     quality: SceneRenderQuality, cleanStaticLayers: Bool,
+                                     collect: ((URL) -> Void)?) throws -> SceneRenderOutcome {
         func safeURL(_ path: String) throws -> URL {
             guard !path.hasPrefix("/"), !path.contains("\\"), !path.split(separator: "/").contains("..") else {
                 throw PreviewError.unsupportedScene
@@ -116,7 +133,7 @@ public enum ExperimentalPuppetPreview {
         }
         var report = ScenePreviewReport()
         report.quality = quality
-        if let result = try TileStitcher.renderIfConfident(in: directory, quality: quality) {
+        if collect == nil, let result = try TileStitcher.renderIfConfident(in: directory, quality: quality) {
             return SceneRenderOutcome(rendered: true, report: result.report)
         }
         let json = try readJSON("scene.json")
@@ -181,6 +198,14 @@ public enum ExperimentalPuppetPreview {
         func textureFile(_ name: String) throws -> URL {
             let file = name.hasPrefix("materials/") ? name : "materials/" + name
             let stem = file.hasSuffix(".tex") ? String(file.dropLast(4)) : file
+            if let collect {
+                let raw = try safeURL(stem + ".tex")
+                guard (try? raw.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
+                    throw PreviewError.missingTexture(stem + ".tex")
+                }
+                collect(raw)
+                return raw
+            }
             for ext in ["png","jpg","jpeg","webp","gif","apng","mp4","mov","m4v"] {
                 let url = try safeURL(stem + "." + ext)
                 if FileManager.default.fileExists(atPath: url.path) { return url }
@@ -285,7 +310,7 @@ public enum ExperimentalPuppetPreview {
             layers.append(Layer(object: object, parents: parents, model: nil, texture: nil,
                                 solid: fill, tint: [1, 1, 1], alpha: alpha, animationLayers: []))
         }
-        guard !layers.isEmpty else { return SceneRenderOutcome(rendered: false, report: report) }
+        guard collect == nil, !layers.isEmpty else { return SceneRenderOutcome(rendered: false, report: report) }
         let animated: Set<String> = ["gif", "apng", "mp4", "mov", "m4v"]
         if quality == .high, objects.count == 1, layers.count == 1, layers[0].blend == .normal,
            layers[0].mask == nil, layers[0].object["alignment"] == nil, report.scrollingMaterials == 0,

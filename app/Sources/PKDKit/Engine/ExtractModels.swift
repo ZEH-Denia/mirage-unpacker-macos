@@ -8,6 +8,9 @@ public struct ExtractRequest: Sendable {
     public var copyProjectFiles: Bool
     public var flatten: Bool
     public var onlyExtensions: [String]?
+    // Used exclusively for numbered files inside a temporary preview workspace.
+    var staticTextureDirectory = false
+    var allowAnimationOverlap = false
 
     public init(input: URL,
                 outputDirectory: URL,
@@ -28,6 +31,7 @@ public struct ExtractRequest: Sendable {
     /// 参数数组直传，中文与空格路径天然安全（禁止拼 shell 字符串）。
     public func arguments() -> [String] {
         var args = ["extract", input.path, "-o", outputDirectory.path]
+        if staticTextureDirectory { args += ["-t", "--static-frame"] }
         if copyProjectFiles { args.append("-c") }
         if overwrite { args.append("--overwrite") }
         if !convertTextures { args.append("--no-tex-convert") }

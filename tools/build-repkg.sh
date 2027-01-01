@@ -5,7 +5,7 @@
 #
 # 上游 notscuffed/repkg 只面向 Windows（net472）。本脚本会：
 #   1. 首次运行时 clone 上游到 tools/repkg
-#   2. 应用 macOS 兼容性补丁和原子写入补丁
+#   2. 应用 macOS 兼容性、原子写入及动画处理补丁
 #   3. 以 self-contained 单文件方式发布到 tools/bin/repkg
 set -euo pipefail
 
@@ -31,7 +31,7 @@ if [ ! -e "$SRC_DIR/.git" ] || [ "$(git -C "$SRC_DIR" rev-parse HEAD)" != "$REPK
   exit 1
 fi
 
-for patch_file in "$TOOLS_DIR/repkg-macos.patch" "$TOOLS_DIR/repkg-atomic-output.patch"; do
+for patch_file in "$TOOLS_DIR/repkg-macos.patch" "$TOOLS_DIR/repkg-atomic-output.patch" "$TOOLS_DIR/repkg-static-frame.patch"; do
   if [ ! -f "$patch_file" ]; then
     echo "!! 缺少补丁：$patch_file" >&2
     exit 1

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public enum InfoFailure: Error, Equatable {
     case inputNotFound
@@ -169,6 +170,16 @@ public final class RepkgSession: @unchecked Sendable {
         return .failure(.processFailed(stderrTail.isEmpty ? "无有效输出" : stderrTail))
     }
 
+    /// Do not multiply export queue concurrency. Failed pressure checks stay serial.
+    private static func canOverlapAnimations() -> Bool {
+        let system = ProcessInfo.processInfo
+        guard system.activeProcessorCount >= 8, system.physicalMemory >= 24 * 1024 * 1024 * 1024,
+              system.thermalState == .nominal || system.thermalState == .fair else { return false }
+        var pressure: Int32 = 0
+        var count = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &count, nil, 0) == 0 && pressure == 1
+    }
+
     public func extract(_ request: ExtractRequest,
                         expected: PkgInfo?,
                         verifySkippedEntries: Bool = false,
@@ -184,10 +195,13 @@ public final class RepkgSession: @unchecked Sendable {
             ? request.outputDirectory
             : nil
 
+        var environment = ProcessInfo.processInfo.environment
+        environment["PKD_ANIMATION_WORKERS"] = request.allowAnimationOverlap && Self.canOverlapAnimations() ? "2" : "1"
         let processRequest = ProcessRequest(
             executable: executable,
             arguments: request.arguments(),
             currentDirectory: existingDirectory,
+            environment: environment,
             superviseParentDeath: true
         )
 

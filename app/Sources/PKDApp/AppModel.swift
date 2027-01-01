@@ -250,7 +250,7 @@ final class AppModel: ObservableObject {
     private var subtitleCache: [String: String] = [:]
     private var sortedLibraryItemsCache: (locale: Locale, items: [WallpaperItem])?
     private var libraryItemPositions: [String: Int]?
-    private let packageInfoCache = PackageInfoCache(directory: DevelopmentEnvironment.root?.appendingPathComponent("Cache"))
+    let packageInfoCache = PackageInfoCache(directory: DevelopmentEnvironment.root?.appendingPathComponent("Cache"))
 
     // MARK: - 窗口布局
 
@@ -582,6 +582,18 @@ final class AppModel: ObservableObject {
 
         let filter = self.filter
         let searchText = self.searchText
+        // Plain workshop numbers and CJK keywords have no case variants. Restrict
+        // literal matching to ordinary text; use the locale-aware path for other scripts,
+        // accents, width variants, composed emoji and all alphabetic queries.
+        let literalQuery = !searchText.isEmpty && searchText.unicodeScalars.allSatisfy {
+            $0.value == 32 || (48...57).contains($0.value) || (0x4E00...0x9FFF).contains($0.value)
+        }
+        func containsQuery(_ value: String) -> Bool {
+            if literalQuery, value.unicodeScalars.allSatisfy({
+                ($0.value >= 32 && $0.value < 127) || (0x4E00...0x9FFF).contains($0.value)
+            }) { return value.range(of: searchText, options: .literal) != nil }
+            return value.localizedCaseInsensitiveContains(searchText)
+        }
         let onlyXRay = self.onlyXRay
         let exportFilter = self.exportFilter
         let exportedEntries = exportFilter == .any ? nil : history.entries
@@ -598,9 +610,10 @@ final class AppModel: ObservableObject {
         let result = candidates.filter { item in
             if onlyXRay, !XRayFilter.hasXRay.matches(xrayState(for: item.id)) { return false }
             if !searchText.isEmpty {
-                let matches = item.title.localizedCaseInsensitiveContains(searchText)
-                    || item.workshopID.contains(searchText)
-                    || (item.id.hasPrefix("local-") && item.folderURL.lastPathComponent.localizedCaseInsensitiveContains(searchText))
+                let matches = containsQuery(item.title)
+                    || (literalQuery ? item.workshopID.range(of: searchText, options: .literal) != nil
+                                     : item.workshopID.contains(searchText))
+                    || (item.id.hasPrefix("local-") && containsQuery(item.folderURL.lastPathComponent))
                 if !matches { return false }
             }
             if exportFilter != .any {

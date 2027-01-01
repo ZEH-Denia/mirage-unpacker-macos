@@ -2,12 +2,21 @@ import Foundation
 import CoreGraphics
 import ImageIO
 
-guard CommandLine.arguments.count == 2 else { fatalError("Expected extracted materials directory") }
+guard (2...3).contains(CommandLine.arguments.count) else { fatalError("Expected extracted materials directory") }
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 for name in ["encoded.gif", "raw.gif"] {
     let url = root.appendingPathComponent(name)
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 2 else {
         fatalError("Missing two-frame GIF: \(name)")
+    }
+    if CommandLine.arguments.count == 3 {
+        let still = URL(fileURLWithPath: CommandLine.arguments[2]).appendingPathComponent(name)
+        guard let fast = CGImageSourceCreateWithURL(still as CFURL, nil), CGImageSourceGetCount(fast) == 1,
+              let first = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              let decoded = CGImageSourceCreateImageAtIndex(fast, 0, nil),
+              decoded.width == first.width, decoded.height == first.height,
+              let a = first.dataProvider?.data, let b = decoded.dataProvider?.data, CFEqual(a, b)
+        else { fatalError("Static GIF does not match the first animation frame: \(name)") }
     }
     for (index, expected) in [[255, 0, 0], [0, 255, 0]].enumerated() {
         guard let image = CGImageSourceCreateImageAtIndex(source, index, nil), image.width == 8, image.height == 8 else {

@@ -33,4 +33,13 @@ single["objects"][0]["angles"] = "1 0 0"
 (target / "unsupported.pkg").write_bytes(pkg.build_pkg([("scene.json", json.dumps(single).encode()), *entries[1:]]))
 (target / "project.json").write_text(json.dumps({"title": "测试场景", "preview": "preview.gif"}))
 (target / "preview.gif").write_bytes(base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"))
+if "--bank" in sys.argv[2:]:
+    # The scene uses only shared.tex. Other assets must remain available when
+    # the file browser or a full export is requested.
+    bank = target / "bank"
+    bank.mkdir()
+    extra = [(f"materials/alternate_{i}.tex", pkg.build_tex(16, 16)) for i in range(8)]
+    (bank / "scene.pkg").write_bytes(pkg.build_pkg(entries + extra))
+    (bank / "project.json").write_text(json.dumps({"title": "测试图组", "type": "scene", "preview": "preview.gif"}))
+    (bank / "preview.gif").write_bytes((target / "preview.gif").read_bytes())
 print(target / "scene.pkg")

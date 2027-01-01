@@ -66,6 +66,7 @@ public final class JobQueue: ObservableObject {
     private var imageWriteTasks: [UUID: Task<ImageExportResult, Never>] = [:]
     private var ticker: Timer?
     private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded(originalImage: URL?, report: ScenePreviewReport), failed(String) }
+    private var staticTasks: [UUID: Task<StaticSceneExtraction?, Never>] = [:]
     private var previewTasks: [UUID: Task<PreviewResult, Never>] = [:]
     private var imagePreparationTasks: [UUID: Task<ImageExporter.PreparedExport, Never>] = [:]
 
@@ -221,6 +222,7 @@ public final class JobQueue: ObservableObject {
             return
         }
         job.state = .cancelling
+        staticTasks[jobID]?.cancel()
         previewTasks[jobID]?.cancel()
         xrayTasks[jobID]?.cancel()
         imagePreparationTasks[jobID]?.cancel()
@@ -428,6 +430,7 @@ public final class JobQueue: ObservableObject {
             extractionRequest.copyProjectFiles = false
             extractionRequest.flatten = false
             extractionRequest.convertTextures = true
+            extractionRequest.allowAnimationOverlap = concurrency == 1 && job.sceneImageContent != .complete
         }
         if needsSceneCheck {
             logSink.append(jobID: jobID, text: "将检查场景引用，按图层结构决定是否生成静态预览", kind: .marker)
@@ -442,17 +445,43 @@ public final class JobQueue: ObservableObject {
 
         var attempt = 0
         while true {
-            let report = await session.extract(
-                extractionRequest,
-                expected: expected,
-                verifySkippedEntries: attempt > 0 || job.isResumed,
-                onEvent: { event in
-                    logSink.append(jobID: jobID, text: JobQueue.describe(event), kind: JobQueue.kind(for: event))
-                },
-                onProgress: { progress in
-                    box.update(progress)
+            var prepared: StaticSceneExtraction?
+            if attempt == 0, imageExport, job.sceneImageContent == .complete, !job.isResumed,
+               let expected {
+                let source = extractionRequest
+                let quality = job.sceneQuality
+                let clean = job.cleanStaticLayers
+                let task = Task.detached(priority: .userInitiated) {
+                    try? await StaticSceneExtraction.prepare(session: session, request: source, info: expected,
+                                                            quality: quality, clean: clean) { status in
+                        logSink.append(jobID: jobID, text: status, kind: .marker)
+                    }
                 }
-            )
+                staticTasks[jobID] = task
+                prepared = await task.value
+                staticTasks[jobID] = nil
+                guard job.state != .cancelling else {
+                    finishCancellation(job, message: "已取消静态场景导出")
+                    return
+                }
+            }
+
+            let report: ExtractReport
+            if let prepared {
+                report = prepared.report
+            } else {
+                report = await session.extract(
+                    extractionRequest,
+                    expected: expected,
+                    verifySkippedEntries: attempt > 0 || job.isResumed,
+                    onEvent: { event in
+                        logSink.append(jobID: jobID, text: JobQueue.describe(event), kind: JobQueue.kind(for: event))
+                    },
+                    onProgress: { progress in
+                        box.update(progress)
+                    }
+                )
+            }
 
             if job.state == .cancelling {
                 job.progress = box.latest
@@ -475,7 +504,11 @@ public final class JobQueue: ObservableObject {
             var sceneImageFailure: String?
             var xrayWarnings: [String] = []
 
-            if report.verdict.isSuccess, needsSceneCheck {
+            if let prepared {
+                job.sceneReport = prepared.scene
+                sceneImage = work.appendingPathComponent(ExperimentalPuppetPreview.outputName)
+                logSink.append(jobID: jobID, text: "已合成静态图：\(prepared.scene.summary)", kind: .marker)
+            } else if report.verdict.isSuccess, needsSceneCheck {
                 logSink.append(jobID: jobID, text: "正在渲染实验性静态预览…", kind: .marker)
                 let workDirectory = job.request.outputDirectory
                 let quality = job.sceneQuality
@@ -776,6 +809,7 @@ public final class JobQueue: ObservableObject {
         flushRecovery()
         terminating = true
         for job in jobs where job.state.isRunning {
+            staticTasks[job.id]?.cancel()
             previewTasks[job.id]?.cancel()
             xrayTasks[job.id]?.cancel()
             imagePreparationTasks[job.id]?.cancel()

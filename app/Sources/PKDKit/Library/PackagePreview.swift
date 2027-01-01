@@ -26,6 +26,9 @@ public final class PackagePreview: @unchecked Sendable {
         public let xray: URL
     }
 
+    public enum Purpose: Sendable { case allAssets, display }
+    /// Display-only scenes never supply truncated animation files to the asset picker.
+    public let deferredAssets: Bool
     public let images: [Asset]
     public let originals: [Asset]
     public let pairs: [Pair]
@@ -47,7 +50,8 @@ public final class PackagePreview: @unchecked Sendable {
     private init(lease: TemporaryOutputs.Lease, engine: URL, package: URL,
                  fingerprint: PackageInfoCache.Fingerprint, info: PkgInfo, title: String,
                  images: [Asset], pairs: [Pair], layerCount: Int, summary: String, warnings: [String],
-                 comparison: PreviewComparison, referenceURL: URL?, sceneURL: URL?) {
+                 comparison: PreviewComparison, referenceURL: URL?, sceneURL: URL?, deferredAssets: Bool) {
+        self.deferredAssets = deferredAssets
         self.lease = lease
         self.engine = engine
         self.package = package
@@ -80,6 +84,7 @@ public final class PackagePreview: @unchecked Sendable {
     public static func open(item: WallpaperItem, engineURL: URL?, cleanStaticLayers: Bool = true,
                             quality: SceneRenderQuality = .high,
                             temporaryBase: URL = FileManager.default.temporaryDirectory,
+                            purpose: Purpose = .allAssets, packageInfoCache: PackageInfoCache? = nil,
                             onStage: @escaping @Sendable (String) -> Void = { _ in }) async throws -> PackagePreview {
         try Task.checkCancellation()
         guard let engineURL else { throw Failure("找不到内置解包引擎，请检查应用是否完整。") }
@@ -91,7 +96,7 @@ public final class PackagePreview: @unchecked Sendable {
         defer { if !handedOff { temp.release() } }
         let work = temp.directory.appendingPathComponent("preview", isDirectory: true)
         let session = RepkgSession(executable: engineURL,
-                                   packageInfoCache: PackageInfoCache(directory: temp.directory.appendingPathComponent("index")))
+                                   packageInfoCache: packageInfoCache ?? PackageInfoCache(directory: temp.directory.appendingPathComponent("index")))
         let result = try await withTaskCancellationHandler {
             onStage("读取包内目录…")
             let info: PkgInfo
@@ -105,19 +110,38 @@ public final class PackagePreview: @unchecked Sendable {
                 throw Failure("包内有重复路径，无法准确选取文件。")
             }
             try checkSpace(at: work, bytes: DiskSpace.estimateOutputBytes(pkgSize: identity.size, convertsTextures: true))
-            onStage("在临时目录中解码纹理…")
-            let request = ExtractRequest(input: package, outputDirectory: work, copyProjectFiles: false)
-            let report = await session.extract(request, expected: info)
+            var request = ExtractRequest(input: package, outputDirectory: work, copyProjectFiles: false)
+            request.allowAnimationOverlap = purpose == .allAssets
+            let prepared: StaticSceneExtraction?
+            if purpose == .display {
+                prepared = try? await StaticSceneExtraction.prepare(session: session, request: request, info: info,
+                                                                   quality: quality, clean: cleanStaticLayers, stage: onStage)
+            } else {
+                prepared = nil
+            }
+            try Task.checkCancellation()
+            let report: ExtractReport
+            if let prepared {
+                report = prepared.report
+            } else {
+                onStage("正在解码纹理…")
+                let ticks = PreviewProgress(onStage: onStage)
+                report = await session.extract(request, expected: info, onProgress: { ticks.update($0) })
+            }
             try Task.checkCancellation()
             guard report.verdict.isSuccess else { throw Failure(report.failureMessage) }
             guard identity == PackageInfoCache.fingerprint(for: package) else { throw Failure("壁纸包已变化，请重新预览。") }
             var warnings = report.warnings
-            let layers = XRayAnalyzer.analyze(outputDirectory: work)
+            onStage("正在检查场景…")
+            let layers = prepared == nil ? XRayAnalyzer.analyze(outputDirectory: work) : []
             let root = work.standardizedFileURL.resolvingSymlinksInPath()
             var sceneURL: URL?
             var summary = "未找到可合成的场景图层"
             let renderedURL = root.appendingPathComponent(ExperimentalPuppetPreview.outputName)
-            if let (still, details) = ImageExporter.soleStill(in: root, expected: report.verdict == .success ? info : nil,
+            if let prepared {
+                sceneURL = renderedURL
+                summary = prepared.scene.summary
+            } else if let (still, details) = ImageExporter.soleStill(in: root, expected: report.verdict == .success ? info : nil,
                                                                quality: quality) {
                 sceneURL = still
                 summary = details.summary
@@ -128,6 +152,12 @@ public final class PackagePreview: @unchecked Sendable {
                     if outcome.rendered {
                         sceneURL = renderedURL
                         summary = outcome.report.summary
+                        if purpose == .display, layers.isEmpty, warnings.isEmpty, report.verdict == .success,
+                           PreviewComparison.reference(for: item) != nil {
+                            StaticSceneExtraction.remember(file: renderedURL, input: package, source: identity,
+                                engine: PackageInfoCache.fingerprint(for: engineURL), clean: cleanStaticLayers,
+                                report: outcome.report)
+                        }
                     } else if let original = outcome.originalImage {
                         sceneURL = original.resolvingSymlinksInPath()
                         summary = outcome.report.summary
@@ -141,6 +171,7 @@ public final class PackagePreview: @unchecked Sendable {
             try Task.checkCancellation()
             onStage("读取图片尺寸与 X-Ray 图层…")
             let files = try ExportedImage.scan(directory: root, includeProjectPreview: true)
+                .filter { prepared == nil || $0.url.lastPathComponent == ExperimentalPuppetPreview.outputName }
             // Foundation may enumerate /private/var while returning /var for the same root.
             let prefix = StorageScanner.canonicalPath(root) + "/"
             let relative = try files.map { file -> (ExportedImage, String) in
@@ -175,7 +206,8 @@ public final class PackagePreview: @unchecked Sendable {
             return PackagePreview(lease: temp, engine: engineURL, package: package, fingerprint: identity, info: info,
                                   title: item.title, images: images, pairs: pairs, layerCount: layers.count,
                                   summary: summary, warnings: warnings,
-                                  comparison: comparison, referenceURL: referenceURL, sceneURL: sceneURL)
+                                  comparison: comparison, referenceURL: referenceURL, sceneURL: sceneURL,
+                                  deferredAssets: prepared != nil)
         } onCancel: { session.cancelImmediately() }
         handedOff = true
         return result
@@ -334,5 +366,27 @@ extension PackagePreview {
             } catch CocoaError.fileWriteFileExists { continue }
         }
         throw Failure("同名文件夹过多，请选择其他保存位置。")
+    }
+}
+
+/// Coalesce bursts before dispatching updates to SwiftUI. The count is for reading
+/// entries only; rendering is a separate phase.
+private final class PreviewProgress: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lastUpdate: TimeInterval = 0
+    private var lastCount = 0
+    private let onStage: @Sendable (String) -> Void
+
+    init(onStage: @escaping @Sendable (String) -> Void) { self.onStage = onStage }
+
+    func update(_ progress: ExtractProgress) {
+        guard let total = progress.entriesTotal, total > 0, progress.entriesDone > 0 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard now - lastUpdate >= 0.2, progress.entriesDone != lastCount else { lock.unlock(); return }
+        lastUpdate = now
+        lastCount = progress.entriesDone
+        lock.unlock()
+        onStage("解码纹理 · \(min(progress.entriesDone, total))/\(total) 项")
     }
 }

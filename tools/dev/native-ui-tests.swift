@@ -155,6 +155,38 @@ struct NativeUITests {
         app.studioPanel = nil
         app.selectAllInCurrentContext()
         try expect(app.selection.count == 2, "select all across sources")
+        let bankFolder = pkg.deletingLastPathComponent().appendingPathComponent("bank")
+        let bank = LibraryScanner().makeItem(folder: bankFolder)
+        let art = await PreviewArtwork.shared.load(for: bank)
+        try expect(art?.width == 1 && art?.height == 1, "bounded first frame without extraction")
+        let gridArt = ThumbnailLoader.gridThumbnail(for: bank.previewURL!, maxPixel: 512)
+        let smaller = ThumbnailLoader.gridThumbnail(for: bank.previewURL!, maxPixel: 256)
+        try expect(gridArt != nil && gridArt === smaller, "reuse larger grid thumbnails")
+        let cachedIndex = PackageInfoCache(directory: home.appendingPathComponent("info"))
+        func openBank(_ purpose: PackagePreview.Purpose, quality: SceneRenderQuality = .high) async throws -> PackagePreview {
+            try await PackagePreview.open(item: bank, engineURL: app.queue.engineURL,
+                                          quality: quality, temporaryBase: home, purpose: purpose,
+                                          packageInfoCache: cachedIndex)
+        }
+        let fast = try await openBank(.display)
+        let warm = try await openBank(.display)
+        let full = try await openBank(.allAssets)
+        try expect(fast.deferredAssets && fast.images.count == 1 && warm.deferredAssets, "static dependency-only render")
+        try expect(!full.deferredAssets && full.images.count == 10, "asset browser keeps all textures")
+        guard let firstScene = fast.sceneURL, let reusedScene = warm.sceneURL, let allScene = full.sceneURL else {
+            throw Assertion(detail: "expected a scene from every preview path")
+        }
+        let png = try Data(contentsOf: firstScene)
+        let warmPNG = try Data(contentsOf: reusedScene)
+        let fullPNG = try Data(contentsOf: allScene)
+        try expect(png == warmPNG && png == fullPNG, "static, cached and full outputs match")
+        let original = try await openBank(.display, quality: .original)
+        try expect(original.images.first?.image?.width == 100, "cache respects requested quality")
+        let oldSource = bankFolder.appendingPathComponent("scene.pkg")
+        try fm.removeItem(at: oldSource)
+        try fm.copyItem(at: pkg, to: oldSource)
+        let replaced = try await openBank(.display)
+        try expect(!replaced.deferredAssets && replaced.images.count == 2, "replacement invalidates still and index")
         let sample = app.filteredItems[0]
         let emptyWidth = try await testExportButton([])
         let singleWidth = try await testExportButton([sample])
@@ -170,13 +202,19 @@ struct NativeUITests {
                    "multi-item confirmation count")
         app.pendingConfirm = nil
         app.searchText = "A"
+        try expect(app.hiddenSelectionCount == 1 && app.visibleIndex(of: sample.id) == 0, "visible index after search")
         try expect(app.extractableSelection.count == 1 && app.focusedItem?.title == "A", "visible only")
         try expect(app.contextExportTitle(for: sample) == "导出所选 1 张壁纸" &&
                    app.contextExportTargets(for: sample).map(\.title) == ["A"], "context excludes hidden selections")
         app.onlyXRay = true
         try expect(app.extractableSelection.isEmpty && app.focusedItem == nil, "X-Ray excludes absent items")
         app.clearLibraryFilters()
-        try expect(app.extractableSelection.count == 2, "hidden selection restored")
+        try expect(app.extractableSelection.count == 2 && app.hiddenSelectionCount == 0, "hidden selection restored")
+        app.searchText = "a"
+        try expect(app.filteredItems.map(\.title) == ["A"], "case insensitive search")
+        app.searchText = "123"
+        try expect(app.filteredItems.count == 2, "numeric workshop ID search")
+        app.clearLibraryFilters()
         let first = app.filteredItems[0], last = app.filteredItems[1]
         app.selectWallpaper(first.id, extend: false, range: false, fromGrid: true)
         let outside = app.contextExportTargets(for: last)
