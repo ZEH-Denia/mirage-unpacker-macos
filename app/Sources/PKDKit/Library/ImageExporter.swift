@@ -6,17 +6,17 @@ public enum SceneImageContent: String, CaseIterable, Sendable, Codable {
 
     public var title: String {
         switch self {
-        case .complete: return "只导出整图"
+        case .complete: return "只导出一张整图"
         case .parts: return "只导出散件"
-        case .both: return "两种都导出"
+        case .both: return "导出全部散件和一张整图"
         }
     }
 
     public var actionTitle: String {
         switch self {
-        case .complete: return "导出场景整图"
+        case .complete: return "导出一张整图"
         case .parts: return "导出场景散件"
-        case .both: return "导出整图和散件"
+        case .both: return "导出整图和全部散件"
         }
     }
 }

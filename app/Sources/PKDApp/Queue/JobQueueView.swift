@@ -195,7 +195,7 @@ struct JobRow: View {
 
                     if job.imageExportDestination == nil, model.canExportSceneImages(for: job.item) {
                         Button(model.settings.sceneImageContent.actionTitle) {
-                            model.requestExtraction(for: [job.item], imageOnly: true)
+                            model.requestExtraction(for: [job.item])
                         }
                         .font(.caption)
                     }
@@ -262,6 +262,7 @@ struct JobRow: View {
         case .failed:
             return job.imageExportDestination == nil ? "解包失败，可以重试。" : "无法导出图片，可以重试。"
         case .partial:
+            if let missing = job.warnings.first(where: { $0.contains("未生成整图") }) { return missing }
             if let note = job.staticImageNote { return note }
             return job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"
         case .succeeded where job.outputSummary == nil:

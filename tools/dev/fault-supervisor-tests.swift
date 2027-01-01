@@ -175,10 +175,15 @@ struct SupervisorTests {
         check("parent-death engine started", enginePID > 0, "pid \(enginePID)")
         guard enginePID > 0 else { host.terminate(); return }
 
-        kill(host.processIdentifier, SIGKILL)
-        host.waitUntilExit()
-        let gone = await waitUntilGone(enginePID, timeout: 3)
-        check("SIGKILLed app leaves no engine", gone, "pid \(enginePID) still alive")
+        // Foundation's synchronous wait can block the task executor even
+        // after the host has disappeared. Bound both waits to the same deadline.
+        let hostPID = host.processIdentifier
+        let killed = kill(hostPID, SIGKILL) == 0
+        async let exited = waitUntilGone(hostPID, timeout: 3)
+        async let stopped = waitUntilGone(enginePID, timeout: 3)
+        let (hostGone, gone) = await (exited, stopped)
+        check("SIGKILLed app leaves no engine", killed && hostGone && gone,
+              "signal sent=\(killed), host gone=\(hostGone), engine gone=\(gone)")
         if gone {
             let size1 = (try? FileManager.default.attributesOfItem(atPath: outputFile)[.size] as? Int) ?? 0
             await sleep(0.5)

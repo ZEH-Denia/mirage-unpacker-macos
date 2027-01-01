@@ -188,6 +188,35 @@ html[data-reduced-motion="true"] *, html[data-reduced-motion="true"] *::before, 
   justify-content: space-between;
   border-top: 1px solid var(--line);
 }
+.export-bar { container-type: inline-size; container-name: export; flex-wrap: wrap; }
+.export-choices {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--selected);
+  border-radius: 99px;
+  font-size: var(--control-font-size);
+  line-height: 1.3;
+}
+.export-choices label { position: relative; }
+.export-choices input { position: absolute; inset: 0; margin: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.export-choices span { display: block; padding: 5px 11px; white-space: nowrap; border-radius: 99px; color: var(--muted); }
+.export-choices input:checked + span {
+  background: var(--canvas);
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px #0002;
+}
+.export-choices input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 1px; }
+.export-choices input:disabled + span { opacity: .6; }
+@container export (max-width: 530px) {
+  .export-bar .export-selection { display: none; }
+  .export-choices span { padding-inline: 8px; }
+}
+@media (prefers-contrast: more) {
+  .export-choices input:checked + span { outline: 2px solid var(--ink); }
+}
 .export-bar > :not(.export-selection) { flex-shrink: 0; }
 .library-header .library-title { min-width: 0; flex: 1 1 auto; }
 .library-header .library-title h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

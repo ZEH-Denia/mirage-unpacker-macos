@@ -70,7 +70,7 @@ struct PKDApp: App {
                     .disabled(!model.isReady || model.focusedItem?.isExtractable != true)
                 Button("管理素材库…") { model.studioPanel = .libraries }
                     .disabled(!model.isReady)
-                Button("图片导出规则…") { model.studioPanel = .rules }
+                Button("合成画质…") { model.studioPanel = .rules }
                     .disabled(!model.isReady)
                 Button("刷新素材库") {
                     model.refreshCurrentContext()

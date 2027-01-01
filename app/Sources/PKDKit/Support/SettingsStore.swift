@@ -1,6 +1,14 @@
 import Foundation
 import Combine
 
+public extension SceneImageContent {
+    /// New exports always include a complete image. The old .parts case is
+    /// retained only for reading interrupted tasks and legacy command-line use.
+    static let exportChoices: [Self] = [.complete, .both]
+    var exportChoice: Self { self == .parts ? .both : self }
+    var shortLabel: String { self == .complete ? "只要整图" : "整图＋全部散件" }
+}
+
 @MainActor
 public final class SettingsStore: ObservableObject {
     public struct FirstRunChoices {
@@ -83,7 +91,12 @@ public final class SettingsStore: ObservableObject {
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         imageConflictPolicy = defaults.string(forKey: Keys.imageConflictPolicy).flatMap(ImageConflictPolicy.init(rawValue:)) ?? .keepBoth
-        sceneImageContent = defaults.string(forKey: Keys.sceneImageContent).flatMap(SceneImageContent.init(rawValue:)) ?? .both
+        let saved = defaults.string(forKey: Keys.sceneImageContent).flatMap(SceneImageContent.init(rawValue:))
+        // Preserve sessions that used the old implicit default of both. Reading
+        // defaults must not write a value or bypass the first-run consent screen.
+        let upgraded = defaults.object(forKey: Keys.exportImagesOnly) != nil ||
+            defaults.bool(forKey: Keys.completedFirstRun)
+        sceneImageContent = saved?.exportChoice ?? (upgraded ? .both : .complete)
 
         let home = FileManager.default.homeDirectoryForCurrentUser
 
@@ -100,7 +113,7 @@ public final class SettingsStore: ObservableObject {
         maxConcurrentJobs = defaults.object(forKey: Keys.maxConcurrentJobs) as? Int ?? 1
         onlySceneType = defaults.object(forKey: Keys.onlySceneType) as? Bool ?? false
         confirmBeforeStart = defaults.object(forKey: Keys.confirmBeforeStart) as? Bool ?? true
-        exportImagesOnly = defaults.object(forKey: Keys.exportImagesOnly) as? Bool ?? false
+        exportImagesOnly = true
         imageExportRoot = defaults.string(forKey: Keys.imageExportRoot).map { URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent("Pictures/MirageImages", isDirectory: true)
     }
@@ -118,8 +131,8 @@ public final class SettingsStore: ObservableObject {
         libraryRoot = choices.libraryRoot
         outputRoot = choices.outputRoot
         imageExportRoot = choices.imageExportRoot
-        exportImagesOnly = choices.exportImagesOnly
-        sceneImageContent = choices.sceneImageContent
+        exportImagesOnly = true
+        sceneImageContent = choices.sceneImageContent.exportChoice
         imageConflictPolicy = choices.imageConflictPolicy
         defaults.set(true, forKey: Keys.completedFirstRun)
     }

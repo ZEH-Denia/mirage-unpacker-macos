@@ -85,7 +85,8 @@ func runTwoModeTests() async throws {
             let files = try ExportedImage.scan(directory: directory)
             try require(files.count == (mode == .both ? 2 : 1), "单图原件应另存，不能吞掉整图或散件")
             try require(files.filter(\.isScenePreview).map { $0.url.lastPathComponent } == [result.sceneFilename ?? ""], "整图标记必须唯一")
-            try require(try files.allSatisfy { try Data(contentsOf: $0.url) == original }, "单张静态原图必须无损直出")
+            try require(try files.allSatisfy { try Data(contentsOf: $0.url) == original },
+                        "单张静态原图必须无损直出 \(item.id) / \(mode) · \(result.files) · \(job.sceneReport?.summary ?? "")")
         }
     }
 

@@ -304,6 +304,10 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 model.studioPanel = .libraries
             case "showAllSources":
                 model.showLibrary()
+            case "chooseExportContent":
+                guard model.nav.isLibrary, let raw = payload["value"] as? String,
+                      let choice = SceneImageContent(rawValue: raw) else { return }
+                model.setExportChoice(choice)
             case "exportRules":
                 model.studioPanel = .rules
             case "previewPackage":
@@ -324,7 +328,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             case "reveal":
                 if let item = requestedItem(payload) { model.revealInFinder(item.pkgURL ?? item.folderURL) }
             case "openOutputRoot":
-                NSWorkspace.shared.open(model.settings.exportImagesOnly ? model.settings.imageExportRoot : model.settings.outputRoot)
+                NSWorkspace.shared.open(model.settings.imageExportRoot)
             case "density":
                 appearance.density = appearance.density == .standard ? .compact : .standard
             case "details":
@@ -347,7 +351,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             case "confirmExport":
                 if let request = model.pendingConfirm {
                     model.pendingConfirm = nil
-                    model.performExtraction(request.items, imageOnly: request.imageOnly,
+                    model.performExtraction(request.items,
                                             sceneImageContent: request.sceneImageContent)
                 }
             default:
@@ -383,18 +387,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             }
 
             let previousJobs = Set(model.queue.jobs.map(\.id))
-            switch payload["mode"] as? String {
-            case "full":
-                model.requestExtraction(for: targets, imageOnly: false)
-            case "composite":
-                model.requestExtraction(for: targets, imageOnly: true, sceneImageContent: .complete)
-            case "layers":
-                model.requestExtraction(for: targets, imageOnly: true, sceneImageContent: .parts)
-            case "both":
-                model.requestExtraction(for: targets, imageOnly: true, sceneImageContent: .both)
-            default:
-                model.requestExtraction(for: targets)
-            }
+            model.requestExtraction(for: targets)
             if let requestID {
                 observedExport = ExportRequest(requestID: requestID, previousJobs: previousJobs,
                                                confirmationID: model.pendingConfirm?.id)
@@ -477,7 +470,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             let state = Snapshot(
                 route: route,
                 sourceSummary: model.sourceSummary, filteringSource: model.filteringSource,
-                offlineLibraries: model.offlineLibraryCount, filteredExport: model.batch.isFiltered,
+                offlineLibraries: model.offlineLibraryCount, exportContent: model.settings.sceneImageContent.exportChoice.rawValue,
                 selected: model.selection.sorted(),
                 multiSelecting: inLibrary && model.isMultiSelecting,
                 focused: model.focusedItem.map(itemState),
@@ -494,14 +487,13 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 compactGrid: appearance.density == .compact,
                 operations: inLibrary ? nil : ReferenceOperations.snapshot(model),
                 scanning: model.isScanning, thumbnailRevision: thumbnailRevision, busy: model.isImporting,
-                exportTitle: model.extractionActionTitle,
                 jobs: jobs.map { TaskState(id: $0.id.uuidString, title: $0.item.title,
                                            state: $0.outputSummary == nil ? stateName($0.state) : "filtered", label: $0.staticImageNote == nil ? ($0.outputSummary ?? $0.state.label) : "已合成静态图") },
                 canExport: !model.extractableSelection.isEmpty && model.pendingConfirm == nil,
                 pendingConfirmation: model.pendingConfirm != nil, exportReceipt: exportReceipt,
                 confirmation: model.pendingConfirm.map {
                     Confirmation(title: $0.actionTitle, message: model.exportConfirmationMessage($0),
-                                 action: $0.imageOnly ? "开始导出" : "开始解包")
+                                 action: "开始导出")
                 },
                 notice: model.alertMessage,
                 dark: dark, reducedMotion: appearance.reducesMotion(system: accessibility.reduceMotion),
@@ -705,7 +697,7 @@ private struct Snapshot: Encodable, Equatable {
     let sourceSummary: String
     let filteringSource: Bool
     let offlineLibraries: Int
-    let filteredExport: Bool
+    let exportContent: String
     let selected: [String]
     let multiSelecting: Bool
     let focused: Item?
@@ -724,7 +716,6 @@ private struct Snapshot: Encodable, Equatable {
     let scanning: Bool
     let thumbnailRevision: UInt64
     let busy: Bool
-    let exportTitle: String
     let jobs: [TaskState]
     let canExport: Bool
     let pendingConfirmation: Bool

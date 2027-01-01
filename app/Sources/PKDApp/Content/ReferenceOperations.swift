@@ -163,8 +163,9 @@ enum ReferenceOperations {
             (state, status, note) = ("succeeded", job.outputSummary ?? job.state.label, job.outputSummary != nil ? nil : job.warnings.first)
         case .partial:
             let explanation = job.staticImageNote
+            let missing = job.warnings.first { $0.contains("未生成整图") }
             (state, status, note) = ("partial", explanation == nil ? "部分完成" : "已合成静态图",
-                                     explanation ?? (job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"))
+                                     missing ?? explanation ?? (job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"))
         case .failed:
             (state, status, note) = ("failed", "失败", job.imageExportDestination == nil ? "解包失败，可以重试。" : "无法导出图片，可以重试。")
         case .cancelled: (state, status, note) = ("cancelled", job.state.label, nil)
@@ -227,7 +228,7 @@ enum ReferenceOperations {
                 if let directory = job.resultDirectory { model.revealInFinder(directory) }
             case "operationQueueExport":
                 if job.resultDirectory != nil, job.imageExportDestination == nil, model.canExportSceneImages(for: job.item) {
-                    model.requestExtraction(for: [job.item], imageOnly: true)
+                    model.requestExtraction(for: [job.item])
                 }
             default:
                 break

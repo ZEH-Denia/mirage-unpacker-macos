@@ -105,12 +105,11 @@ struct RootView: View {
         }
         .alert(confirmationTitle, isPresented: confirmBinding) {
             Button("取消", role: .cancel) { model.pendingConfirm = nil }
-            Button(model.pendingConfirm?.imageOnly == true ? "开始导出" : "开始解包") {
+            Button("开始导出") {
                 if let request = model.pendingConfirm {
                     model.pendingConfirm = nil
                     model.performExtraction(
                         request.items,
-                        imageOnly: request.imageOnly,
                         sceneImageContent: request.sceneImageContent
                     )
                 }
@@ -254,7 +253,7 @@ struct RootView: View {
                 Button("预览包内容…") { model.openPreview(model.focusedItem) }
                     .disabled(model.focusedItem?.isExtractable != true)
                 Button("管理素材库…") { model.studioPanel = .libraries }
-                Button("图片导出规则…") { model.studioPanel = .rules }
+                Button("合成画质…") { model.studioPanel = .rules }
                 if model.filteringSource { Button("显示所有素材库") { model.showLibrary() } }
                 Divider()
             }
@@ -277,16 +276,6 @@ struct RootView: View {
                     Label("打开保存文件夹", systemImage: "folder")
                 }
                 .disabled(model.focusedItem == nil || model.history.entry(for: model.focusedItem?.id ?? "") == nil)
-
-                Menu("选择本次导出方式") {
-                    Button("完整解包") { model.requestExtraction(imageOnly: false) }
-                    ForEach(SceneImageContent.allCases, id: \.self) { content in
-                        Button(content.actionTitle) {
-                            model.requestExtraction(imageOnly: true, sceneImageContent: content)
-                        }
-                    }
-                }
-                .disabled(model.extractableSelection.isEmpty || model.pendingConfirm != nil)
 
             case .queue:
                 Button {
@@ -368,16 +357,12 @@ struct RootView: View {
 extension AppModel {
     func exportConfirmationMessage(_ request: ConfirmRequest) -> String {
         let count = request.items.count
-        let folder = request.imageOnly ? settings.imageExportRoot : settings.outputRoot
+        let contents = request.sceneImageContent == .complete ? "一张整图" : "一张整图和全部图片散件"
         var lines = [
-            request.imageOnly ? "将从 \(count) 张壁纸保存图片。" : "将完整保存 \(count) 张壁纸的文件。",
-            "保存到「\(FileManager.default.displayName(atPath: folder.path))」"
+            "已选 \(count) 张壁纸，每张保存\(contents)。",
+            "保存到「\(FileManager.default.displayName(atPath: settings.imageExportRoot.path))」",
+            "遇到同名图片时：\(settings.imageConflictPolicy.title)"
         ]
-        if request.imageOnly {
-            if request.sceneImageContent != .parts { lines.append("场景合成 · " + batch.quality.title) }
-            if batch.isFiltered { lines.append("筛选 · " + batch.summary) }
-            lines.append("遇到同名图片时：\(settings.imageConflictPolicy.title)")
-        }
 
         for check in request.diskChecks {
             let required = ByteCountFormatter.string(fromByteCount: check.required, countStyle: .file)

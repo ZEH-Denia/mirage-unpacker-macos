@@ -32,10 +32,14 @@ struct StudioBridgeTests {
             try Data("{\"type\":\"scene\",\"title\":\"\(root.lastPathComponent)\"}".utf8)
                 .write(to: folder.appendingPathComponent("project.json"))
         }
-        let defaults = UserDefaults.standard
-        defaults.set(a.path,forKey:"pkd.libraryRoot")
+        let suite = "app.studio-bridge." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw Assertion(detail: "isolated defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(false,forKey:"pkd.openFinderWhenDone")
-        let app = AppModel()
+        let app = AppModel(defaults: defaults)
+        guard app.firstRunStep == .fileAccess else { throw Assertion(detail: "fresh isolated defaults") }
+        app.agreeToFileAccess()
+        app.firstRunChoices.libraryRoot = a
         defer { app.queue.terminateAllChildren(); app.history.flush() }
         let bridge = ReferenceLibraryView.Coordinator(model:app,appearance:AppearanceSettings(),
             accessibility:AccessibilitySettings(), indexURL:index, surface:.workspace,galleryRequest:nil)
@@ -45,7 +49,6 @@ struct StudioBridgeTests {
         let view = WKWebView(frame:CGRect(x:0,y:0,width:1100,height:740),configuration:config)
         view.navigationDelegate = bridge
         bridge.webView = view
-        view.loadFileURL(index, allowingReadAccessTo:index.deletingLastPathComponent())
         defer {
             bridge.stop()
             config.userContentController.removeScriptMessageHandler(forName:"pkd")
@@ -68,6 +71,40 @@ struct StudioBridgeTests {
                 try await js("(()=>{const el = document.querySelector('\(selector)');if(!el || el.disabled)return false; el.click();return true})()")
             }
         }
+        func checkSettings(_ surface: ReferenceLibraryView.Surface) async throws {
+            let handler = ReferenceLibraryView.Coordinator(model:app, appearance:AppearanceSettings(),
+                accessibility:AccessibilitySettings(), indexURL:index, surface:surface, galleryRequest:nil)
+            let c = WKWebViewConfiguration()
+            c.websiteDataStore = .nonPersistent()
+            c.userContentController.add(handler, name:"pkd")
+            c.userContentController.addUserScript(WKUserScript(source:"window.pkdSurface='\(surface.rawValue)'",
+                injectionTime:.atDocumentStart,forMainFrameOnly:true))
+            let page = WKWebView(frame:CGRect(x:0,y:0,width:600,height:620),configuration:c)
+            handler.webView = page
+            page.navigationDelegate = handler
+            page.loadFileURL(index, allowingReadAccessTo:index.deletingLastPathComponent())
+            defer {
+                handler.stop()
+                c.userContentController.removeScriptMessageHandler(forName:"pkd")
+                page.stopLoading()
+            }
+            try await wait("two choices \(surface.rawValue)") {
+                try await page.evaluateJavaScript("""
+                  Array.from(document.querySelectorAll('input[name="sceneImageContent"]')).map(x=>x.value).join(',') === 'complete,both'
+                    && !document.body.innerText.includes('完整解包') && !document.body.innerText.includes('只导出散件')
+                    && document.body.innerText.includes('只导出一张整图') && document.body.innerText.includes('导出全部散件和一张整图')
+                  """) as? Bool == true
+            }
+            let selected = surface == .firstRun ? "both" : "complete"
+            _ = try await page.evaluateJavaScript("document.querySelector('input[name=sceneImageContent][value=\(selected)]').click(); true")
+            try await wait("settings changed \(surface.rawValue)") {
+                surface == .firstRun ? app.firstRunChoices.sceneImageContent == .both : app.settings.sceneImageContent == .complete
+            }
+        }
+        try await checkSettings(.firstRun)
+        app.completeFirstRun()
+        try await checkSettings(.settings)
+        view.loadFileURL(index, allowingReadAccessTo:index.deletingLastPathComponent())
         app.settings.libraryRoot = b
         app.refresh()
         try await wait("latest library") { !app.isScanning && app.items.map(\.title) == ["B"] }
@@ -92,30 +129,56 @@ struct StudioBridgeTests {
             checks += 1
         }
         app.studioPanel = nil
-        try await click("[aria-label=\"图片导出规则\"]")
-        try await wait("rules panel") { app.studioPanel?.id == "rules" }
+        try await wait("exactly two inline choices") {
+            try await js("document.querySelectorAll('.export-choices input').length===2 && document.querySelector('.export-choices input:checked')?.value === 'complete'")
+        }
+        view.setFrameSize(.init(width:800,height:620))
+        try await wait("compact layout") {
+            try await js("document.querySelector('.export-bar').scrollWidth <= document.querySelector('.export-bar').clientWidth + 1")
+        }
+        view.setFrameSize(.init(width:1100,height:740))
+        app.studioPanel = .rules
         var rules = ExportPreferences()
         rules.rules.largestOnly = true
+        rules.rules.only4K = true
+        rules.rules.deduplicate = true
+        rules.rules.excludeAuxiliary = true
         rules.quality = .original
         rules.cleanStaticLayers = false
         app.applyExportPreferences(rules)
-        try await wait("preferences") { app.queue.batchRules.largestOnly && app.queue.sceneQuality == .original && !app.queue.cleanStaticLayers }
-        app.settings.confirmBeforeStart = false
-        app.requestExtraction(imageOnly:true,sceneImageContent:.parts)
-        guard app.pendingConfirm != nil else { throw Assertion(detail:"filters must be visible before export") }
+        try await wait("quality preserved, old filters ignored") {
+            app.queue.batchRules == BatchRules() && app.queue.sceneQuality == .original && !app.queue.cleanStaticLayers
+        }
+        app.settings.confirmBeforeStart = true
+        app.requestExtraction()
+        guard app.pendingConfirm?.sceneImageContent == .complete else { throw Assertion(detail:"wrong confirmation") }
+        app.setExportChoice(.both)
+        guard app.settings.sceneImageContent == .complete else { throw Assertion(detail:"changed during confirmation") }
         app.pendingConfirm = nil
+        app.settings.confirmBeforeStart = false
         app.queue.pause()
-        app.performExtraction(app.extractableSelection, imageOnly:true,sceneImageContent:.parts)
+        app.requestExtraction()
+        try await wait("first mode enqueued") { app.queue.jobs.first?.sceneImageContent == .complete }
+        try await click(".export-choices input[value=both]")
+        try await wait("choice saved") {
+            app.settings.sceneImageContent == .both && SettingsStore(defaults: defaults).sceneImageContent == .both
+        }
+        app.setExportChoice(.parts)
+        try await wait("legacy UI mode rejected") { app.settings.sceneImageContent == .both }
+        try await click(".export-bar .primary-action")
+        try await wait("second mode enqueued") { app.queue.jobs.count == 2 && app.queue.jobs.last?.sceneImageContent == .both }
         app.nav = .queue
-        try await wait("queued task") { app.queue.jobs.count == 1 && app.queue.activeCount == 0 }
+        try await wait("queued task") { app.queue.jobs.count == 2 && app.queue.activeCount == 0 }
         try await wait("resume") {
             try await js("(()=>{const b=Array.from(document.querySelectorAll('.operation-actions button')).find(b=>b.textContent==='继续'); if(!b)return false; b.click();return true})()")
         }
-        try await wait("filtered image output") {
-            app.queue.activeCount == 0 && app.queue.jobs.first?.exportedImages?.files.count == 1
+        try await wait("one image and all parts plus composite") {
+            app.queue.activeCount == 0 && app.queue.jobs.first?.exportedImages?.files.count == 1 &&
+            app.queue.jobs.last?.exportedImages?.files.count == 2 &&
+            app.queue.jobs.allSatisfy { $0.exportedImages?.sceneFilename != nil }
         }
         try await wait("frozen static cleanup") { app.queue.jobs.first?.cleanStaticLayers == false }
-        try await wait("queue details") { try await js("document.querySelector('.operation-job')?.textContent.includes('筛除') === true") }
+        try await wait("queue details") { try await js("document.querySelectorAll('.operation-job').length===2 && !document.querySelector('.operation-job')?.textContent.includes('筛除')") }
         app.onlyXRay = true
         app.importWallpapers([pkg])
         try await wait("import clears incompatible filters") { !app.isImporting && !app.onlyXRay && app.focusedItem?.id.hasPrefix("local-") == true }

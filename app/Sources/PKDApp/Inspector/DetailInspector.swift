@@ -114,7 +114,6 @@ struct DetailInspector: View {
                 .font(.caption)
                 .foregroundStyle(PKD.Palette.secondary)
         } else if model.canExportSceneImages(for: item),
-                  model.settings.sceneImageContent != .parts,
                   let pkg = item.pkgURL,
                   let info = model.infoCache[pkg.path] {
             let kind = ExportAssessment(info: info).kind

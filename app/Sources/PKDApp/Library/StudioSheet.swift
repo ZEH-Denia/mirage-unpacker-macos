@@ -20,15 +20,6 @@ struct ExportPreferences: Codable, Equatable {
         get { clean ?? true }
         set { clean = newValue }
     }
-    var isFiltered: Bool { rules != BatchRules() }
-    var summary: String {
-        var labels: [String] = []
-        if rules.only4K { labels.append("4K 及以上") }
-        if rules.excludeAuxiliary { labels.append("排除辅助图") }
-        if rules.largestOnly { labels.append("仅最大图") }
-        if rules.deduplicate { labels.append("批内去重") }
-        return labels.joined(separator: "、")
-    }
     static func load(from url: URL) throws -> Self {
         do { return try JSONDecoder().decode(Self.self, from: Data(contentsOf: url)) }
         catch CocoaError.fileReadNoSuchFile { return Self() }
@@ -61,8 +52,8 @@ private struct ExportRulesView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Label("图片导出规则", systemImage: "slider.horizontal.3").font(.title2.bold())
-            Text("适用于以后加入队列的图片任务。完整解包保留所有文件。")
+            Label("合成画质", systemImage: "slider.horizontal.3").font(.title2.bold())
+            Text("以下设置仅影响整图，散件保留原始尺寸。")
                 .foregroundStyle(.secondary)
             Form {
                 Section("场景合成") {
@@ -73,23 +64,15 @@ private struct ExportRulesView: View {
                         .help("只影响静态合成。关闭可保留原图层的色块和媒体占位。")
                     Text(draft.quality.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                Section("图片筛选") {
-                    Toggle("仅保留 4K 及以上图片", isOn: $draft.rules.only4K)
-                    Toggle("过滤小图标、遮罩和噪声纹理", isOn: $draft.rules.excludeAuxiliary)
-                    Toggle("每张壁纸仅保留像素面积最大的图片", isOn: $draft.rules.largestOnly)
-                    Toggle("同一批次中内容相同的文件只保存一份", isOn: $draft.rules.deduplicate)
-                    Text("先按尺寸和文件名筛选，再选择最大图。4K 要求长边至少 3840、短边至少 2160 像素。辅助图按文件名和长边不超过 256 像素等条件识别，可能误筛。")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
             }.formStyle(.grouped)
             if let error = model.preferencesError { Text(error).foregroundStyle(.red) }
             HStack {
                 Button("恢复默认") { draft = ExportPreferences() }
                 Spacer()
                 Button("取消") { model.studioPanel = nil }.keyboardShortcut(.cancelAction)
-                Button("保存规则") { model.applyExportPreferences(draft) }.keyboardShortcut(.defaultAction)
+                Button("保存") { model.applyExportPreferences(draft) }.keyboardShortcut(.defaultAction)
             }
-        }.padding(22).frame(width: 560, height: 565)
+        }.padding(22).frame(width: 530, height: 315)
     }
 }
 

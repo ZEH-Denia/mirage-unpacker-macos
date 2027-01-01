@@ -19,6 +19,19 @@ struct TaskBar: View {
                 Spacer(minLength: 0)
 
                 if isLibrary {
+                    Picker("每张壁纸的导出内容", selection: Binding(
+                        get: { model.settings.sceneImageContent.exportChoice },
+                        set: { model.setExportChoice($0) }
+                    )) {
+                        ForEach(SceneImageContent.exportChoices, id: \.self) { content in
+                            Text(content.shortLabel).tag(content).help(content.title)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .accessibilityLabel("每张壁纸的导出内容")
+                    .fixedSize()
+                    .disabled(model.pendingConfirm != nil)
                     exportButton
                 } else {
                     Button("取消") { model.queue.cancelAll() }
@@ -70,12 +83,12 @@ struct TaskBar: View {
 
     private var exportButton: some View {
         let count = model.extractableSelection.count
-        let action = model.extractionActionTitle
+        let action = "导出"
         return Button(count == 0 ? action : "\(action) · \(count) 项") {
             model.requestExtraction()
         }
         .pkdPillButton(prominent: true)
-        .help("执行默认操作（⌘↩）")
+        .help("按选定的方式导出（⌘↩）")
         .fixedSize()
         .disabled(count == 0)
     }

@@ -13,7 +13,7 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
     public var id: URL { url }
     public var role: String {
         let name = url.deletingPathExtension().lastPathComponent
-        if isScenePreview { return "实验性场景预览" }
+        if isScenePreview { return "整图" }
         if name == "正常" || name.hasPrefix("正常 (") || name.contains("[正常]") { return "正常层" }
         if name == "X-Ray" || name.hasPrefix("X-Ray (") || name.contains("[X-Ray]") { return "X-Ray 层" }
         if name.lowercased().contains("mask") { return "疑似效果遮罩" }

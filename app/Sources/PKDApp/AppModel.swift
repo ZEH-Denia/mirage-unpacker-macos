@@ -45,9 +45,8 @@ final class AppModel: ObservableObject {
     struct ConfirmRequest: Identifiable {
         let id = UUID()
         let items: [WallpaperItem]
-        let sceneImageContent: SceneImageContent?
-        var imageOnly: Bool { sceneImageContent != nil }
-        var actionTitle: String { sceneImageContent?.actionTitle ?? "完整解包" }
+        let sceneImageContent: SceneImageContent
+        var actionTitle: String { sceneImageContent.title }
         let diskChecks: [DiskSpace.Check]
     }
 
@@ -227,7 +226,7 @@ final class AppModel: ObservableObject {
     private var prefetchTask: Task<Void, Never>?
     private var infoLoadTasks: [String: Task<Void, Never>] = [:]
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
         let developmentRoot = DevelopmentEnvironment.root
         let testsFirstRun = DevelopmentEnvironment.testsFirstRun
         let settings: SettingsStore
@@ -237,7 +236,7 @@ final class AppModel: ObservableObject {
             }
             settings = SettingsStore(defaults: defaults)
         } else {
-            settings = SettingsStore()
+            settings = SettingsStore(defaults: defaults)
         }
         self.settings = settings
         let supportBase = developmentRoot ?? FileManager.default.homeDirectoryForCurrentUser
@@ -260,7 +259,6 @@ final class AppModel: ObservableObject {
             settings.libraryRoot = root.appendingPathComponent("Library")
             settings.outputRoot = root.appendingPathComponent("Extracted")
             settings.imageExportRoot = root.appendingPathComponent("Images")
-            if !testsFirstRun { settings.exportImagesOnly = true }
             settings.openFinderWhenDone = false
         }
         firstRunChoices = SettingsStore.FirstRunChoices(settings: settings)
@@ -301,9 +299,10 @@ final class AppModel: ObservableObject {
         do { batch = try ExportPreferences.load(from: preferencesFile) }
         catch {
             needsRulesBackup = true
-            preferencesError = "未能读取导出规则，已使用默认设置。保存时会保留原配置副本。"
+            preferencesError = "未能读取合成画质，已使用默认设置。保存时会保留原配置副本。"
         }
-        queue.batchRules = batch.rules
+        // Imported filter preferences must never silently remove a requested image.
+        queue.batchRules = BatchRules()
         queue.sceneQuality = batch.quality
         queue.cleanStaticLayers = batch.cleanStaticLayers
         queue.configureRecovery(at: supportBase.appendingPathComponent("interrupted-jobs.json"))
@@ -451,15 +450,13 @@ final class AppModel: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let self else { return }
 
-            let originalOutputRoot = self.settings.outputRoot
             let originalImageRoot = self.settings.imageExportRoot
             defer {
-                self.settings.outputRoot = originalOutputRoot
                 self.settings.imageExportRoot = originalImageRoot
             }
 
             let decision = TestEnvironmentIsolation.decision(
-                exportImagesOnly: self.settings.exportImagesOnly,
+                exportImagesOnly: true,
                 environment: environment,
                 developmentRoot: DevelopmentEnvironment.root,
                 configuredImageRoot: originalImageRoot
@@ -473,10 +470,6 @@ final class AppModel: ObservableObject {
             case .allowed(let isolatedImageRoot):
                 if let isolatedImageRoot {
                     self.settings.imageExportRoot = isolatedImageRoot
-                }
-                if !self.settings.exportImagesOnly,
-                   let output = environment[TestEnvironmentIsolation.outputRootKey], !output.isEmpty {
-                    self.settings.outputRoot = URL(fileURLWithPath: output)
                 }
             }
 
@@ -841,7 +834,7 @@ final class AppModel: ObservableObject {
             try next.save(to: preferencesFile)
             batch = next
             preferencesError = nil
-            queue.batchRules = next.rules
+            queue.batchRules = BatchRules()
             queue.sceneQuality = next.quality
             queue.cleanStaticLayers = next.cleanStaticLayers
             pendingConfirm = nil
@@ -1000,11 +993,16 @@ final class AppModel: ObservableObject {
     // MARK: - 解包
 
     var extractionActionTitle: String {
-        settings.exportImagesOnly ? settings.sceneImageContent.actionTitle : "完整解包"
+        settings.sceneImageContent.exportChoice.actionTitle
     }
 
-    func requestExtraction(imageOnly: Bool? = nil, sceneImageContent: SceneImageContent? = nil) {
-        requestExtraction(for: extractableSelection, imageOnly: imageOnly, sceneImageContent: sceneImageContent)
+    func requestExtraction() {
+        requestExtraction(for: extractableSelection)
+    }
+
+    func setExportChoice(_ choice: SceneImageContent) {
+        guard isReady, pendingConfirm == nil, SceneImageContent.exportChoices.contains(choice) else { return }
+        if settings.sceneImageContent != choice { settings.sceneImageContent = choice }
     }
 
     func canExportSceneImages(for item: WallpaperItem) -> Bool {
@@ -1014,40 +1012,34 @@ final class AppModel: ObservableObject {
     }
 
     /// 指定目标解包（详情页底栏用它解包当前单个，不必先改选区）
-    func requestExtraction(for items: [WallpaperItem],
-                           imageOnly override: Bool? = nil,
-                           sceneImageContent: SceneImageContent? = nil) {
+    func requestExtraction(for items: [WallpaperItem]) {
         guard isReady else { return }
         let targets = items.filter(\.isExtractable)
         guard !targets.isEmpty else { return }
-        let imageOnly = override ?? settings.exportImagesOnly
-        let imageContent = imageOnly ? (sceneImageContent ?? settings.sceneImageContent) : nil
+        let imageContent = settings.sceneImageContent.exportChoice
 
         let estimate = targets.reduce(Int64(0)) {
-            $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: imageOnly || settings.convertTextures)
+            $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: true)
         }
 
-        if settings.confirmBeforeStart || (imageOnly && batch.isFiltered) {
+        if settings.confirmBeforeStart {
             pendingConfirm = ConfirmRequest(
                 items: targets,
                 sceneImageContent: imageContent,
                 diskChecks: DiskSpace.checks(
                     estimate: estimate,
-                    work: imageOnly ? FileManager.default.temporaryDirectory : settings.outputRoot,
-                    destination: imageOnly ? settings.imageExportRoot : nil
+                    work: FileManager.default.temporaryDirectory,
+                    destination: settings.imageExportRoot
                 )
             )
         } else {
-            performExtraction(targets, imageOnly: imageOnly, sceneImageContent: imageContent)
+            performExtraction(targets, sceneImageContent: imageContent)
         }
     }
 
-    func performExtraction(_ targets: [WallpaperItem],
-                           imageOnly override: Bool? = nil,
-                           sceneImageContent: SceneImageContent? = nil) {
+    func performExtraction(_ targets: [WallpaperItem], sceneImageContent: SceneImageContent? = nil) {
         guard isReady else { return }
-        let imageOnly = override ?? settings.exportImagesOnly
-        let root = imageOnly ? settings.imageExportRoot : settings.outputRoot
+        let root = settings.imageExportRoot
 
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1059,8 +1051,8 @@ final class AppModel: ObservableObject {
         let created = queue.enqueue(
             items: targets,
             settings: settings,
-            imageExportDestination: imageOnly ? settings.imageExportRoot : nil,
-            sceneImageContent: sceneImageContent
+            imageExportDestination: root,
+            sceneImageContent: (sceneImageContent ?? settings.sceneImageContent).exportChoice
         )
         if created.isEmpty {
             alertMessage = "所选壁纸无法导出，请选择其他壁纸。"

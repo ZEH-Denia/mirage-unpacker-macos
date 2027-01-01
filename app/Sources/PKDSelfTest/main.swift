@@ -121,6 +121,11 @@ if CommandLine.arguments.contains("--library-identity") {
     }
 }
 
+if CommandLine.arguments.contains("--two-modes") {
+    do { try await runTwoModeTests(); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
 if CommandLine.arguments.contains("--first-run-settings") {
     verifyFirstRunSettings()
     print(failures == 0 ? "✅ 首次设置通过（\(checks) 项断言）" : "❌ \(failures) 项失败")
@@ -135,6 +140,14 @@ func verifyFirstRunSettings() {
 
     let settings = SettingsStore(defaults: defaults)
     check(settings.needsFirstRunGuide(), "空设置应显示首次引导")
+    checkEqual(SceneImageContent.exportChoices, [.complete, .both], "只有两种导出方式")
+    check(settings.exportImagesOnly && settings.sceneImageContent == .complete, "新用户默认一张整图")
+    defaults.set("parts", forKey: "pkd.sceneImageContent")
+    checkEqual(SettingsStore(defaults: defaults).sceneImageContent, .both, "旧散件模式保留散件并新增整图")
+    defaults.removeObject(forKey: "pkd.sceneImageContent")
+    defaults.set(false, forKey: "pkd.exportImagesOnly")
+    let legacy = SettingsStore(defaults: defaults)
+    check(legacy.exportImagesOnly && legacy.sceneImageContent == .both, "旧完整解包用户迁移到整图和散件")
     check(!settings.needsFirstRunGuide(hasUseHistory: true), "有操作历史的用户继续使用原设置")
     defaults.set(true, forKey: "pkd.exportImagesOnly")
     check(!SettingsStore(defaults: defaults).needsFirstRunGuide(), "升级应保留曾保存的导出设置")
@@ -332,7 +345,7 @@ func runRenderFixtureTest(directory: URL) async {
         let settings = SettingsStore(defaults: defaults)
         let queue = JobQueue(engineURL: engine.url, log: LogSink(logDirectory: base.appendingPathComponent("logs")))
         let item = WallpaperItem(id: "synthetic-layers", folderURL: directory, title: "Placeholder", type: "scene", previewURL: nil, pkgURL: directory.appendingPathComponent("scene.pkg"), contentRating: "", tags: [], pkgSize: 0, issue: nil)
-        let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: base.appendingPathComponent("images"))[0]
+        let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: base.appendingPathComponent("images"), sceneImageContent: .both)[0]
         for _ in 0..<600 {
             if job.state.isTerminal { break }
             try? await Task.sleep(nanoseconds: 100_000_000)
@@ -794,7 +807,7 @@ func runImageConflictQueueTest(pkg: URL) async {
     var initialFiles = Set<String>()
     for policy in [ImageConflictPolicy.keepBoth, .skip, .overwrite, .keepBoth] {
         settings.imageConflictPolicy = policy
-        guard let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: base.appendingPathComponent("images")).first else { check(false, "无法创建任务"); return }
+        guard let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: base.appendingPathComponent("images"), sceneImageContent: .both).first else { check(false, "无法创建任务"); return }
         settings.imageConflictPolicy = .overwrite
         checkEqual(job.imageConflictPolicy, policy, "入队应固定批次规则")
         for _ in 0..<600 {
@@ -838,8 +851,8 @@ func runSceneExportContentTest(directory: URL) async {
     let destination = base.appendingPathComponent("images")
     var outputDirectories: Set<URL> = []
     for (preference, package, preview, expected) in [
-        (nil, "scene.pkg", "shared.png", ["shared.png", "shared (2).png"]),
-        ("complete", "scene.pkg", "shared.png", ["shared.png"]),
+        ("both", "scene.pkg", "shared.png", ["shared.png", "shared (2).png"]),
+        (nil, "scene.pkg", "shared.png", ["shared.png"]),
         ("parts", "scene.pkg", nil, ["shared.png"]),
         ("complete", "single.pkg", "场景_测试.png", ["场景_测试.png"]),
         ("both", "single.pkg", "场景_测试.png", ["shared.png", "场景_测试.png"]),
@@ -880,7 +893,7 @@ func runSceneExportContentTest(directory: URL) async {
             let files = (try? FileManager.default.contentsOfDirectory(atPath: output.path)) ?? []
             checkEqual(Set(files), Set(expected), "\(label) 结果目录应只包含本模式的文件")
             let images = (try? ExportedImage.scan(directory: output)) ?? []
-            checkEqual(images.filter { $0.role == "实验性场景预览" }.map { $0.url.lastPathComponent },
+            checkEqual(images.filter { $0.role == "整图" }.map { $0.url.lastPathComponent },
                        preview.map { [$0] } ?? [], "\(label) 相册应准确识别同名整图")
             if package == "single.pkg", let preview {
                 let png = output.appendingPathComponent(preview)
@@ -902,7 +915,7 @@ func runSceneExportContentTest(directory: URL) async {
             check(false, "\(label) 缺少导出目录")
         }
     }
-    checkEqual(SettingsStore(defaults: defaults).sceneImageContent, .parts, "重启后应读回场景导出设置")
+    checkEqual(SettingsStore(defaults: defaults).sceneImageContent, .both, "重启后旧散件选择归入整图加散件")
 }
 
 if let index = CommandLine.arguments.firstIndex(of: "--puppet-queue"), index + 1 < CommandLine.arguments.count {
@@ -935,7 +948,7 @@ func runPuppetQueueTest(pkg: URL, expectPreview: Bool, expectedWidth: Int = 3232
     settings.flattenOutput = true
     let queue = JobQueue(engineURL: engine.url, log: LogSink(logDirectory: base.appendingPathComponent("logs")))
     let item = WallpaperItem(id: "generic-puppet-test", folderURL: pkg.deletingLastPathComponent(), title: "测试", type: "scene", previewURL: nil, pkgURL: pkg, contentRating: "", tags: [], pkgSize: 0, issue: nil)
-    guard let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: base.appendingPathComponent("images")).first else { check(false, "无法创建任务"); return }
+    guard let job = queue.enqueue(items: [item], settings: settings, imageExportDestination: base.appendingPathComponent("images"), sceneImageContent: .both).first else { check(false, "无法创建任务"); return }
     check(!job.request.convertTextures && job.request.flatten, "测试须覆盖用户禁用转换和平铺设置")
     for _ in 0..<1200 {
         if job.state.isTerminal { break }
@@ -1283,7 +1296,7 @@ do {
     checkEqual(try? Data(contentsOf: dir.appendingPathComponent("materials/nested/second [X-Ray].png/keep.txt")), Data("keep".utf8), "自动命名不能删除同名目录内容")
     checkEqual(try? Data(contentsOf: dir.appendingPathComponent("materials/nested/second.png")), Data("second".utf8), "自动命名冲突应保留来源文件")
     let nestedExport = ImageExporter.export(from: dir, to: dir.appendingPathComponent("export"), folderName: "nested", xray: nestedSummary)
-    checkEqual(nestedExport.files, ["正常.jpg", "X-Ray.png", "X-Ray (2).png", "X-Ray (3).png", "X-Ray (4).png"],
+    checkEqual(Array(nestedExport.files.prefix(5)), ["正常.jpg", "X-Ray.png", "X-Ray (2).png", "X-Ray (3).png", "X-Ray (4).png"],
                "正常层与嵌套 X-Ray 层都应导出")
     checkEqual(try? Data(contentsOf: nestedExport.directory.appendingPathComponent("X-Ray (3).png")),
                Data("package root".utf8), "应导出曾支持的包根相对纹理")
@@ -1786,9 +1799,9 @@ do {
     try Data("broken".utf8).write(to: root.appendingPathComponent("broken.png"))
     let images = try ExportedImage.scan(directory: root)
     checkEqual(images.count, 5, "排除预览、损坏图片和输出目录外的软链接")
-    checkEqual(images.first?.role, "实验性场景预览", "场景预览应排在最前")
+    checkEqual(images.first?.role, "整图", "场景预览应排在最前")
     checkEqual(images.first?.url.lastPathComponent, "场景预览-实验 (2).png", "重复导出时优先显示最新场景预览")
-    checkEqual(images.filter { $0.role == "实验性场景预览" }.count, 2, "保留两份的场景预览都应标注实验限制")
+    checkEqual(images.filter { $0.role == "整图" }.count, 2, "保留的两份整图都应有标记")
     check(images.allSatisfy { $0.width == 12 && $0.height == 8 }, "读取原图实际尺寸")
     check(images.contains { $0.role == "正常层" }, "识别正常层")
     check(images.contains { $0.role == "X-Ray 层" }, "识别 X-Ray")

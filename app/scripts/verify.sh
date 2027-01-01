@@ -90,7 +90,8 @@ else
 fi
 
 echo "==> 2 单元测试"
-run_stage "首次设置与升级兼容" 11 "$LOG_DIR/first-run-settings.log" "$SELFTEST" --first-run-settings
+run_stage "两种导出方式" 24 "$LOG_DIR/two-modes.log" "$SELFTEST" --two-modes
+run_stage "首次设置与升级兼容" 15 "$LOG_DIR/first-run-settings.log" "$SELFTEST" --first-run-settings
 run_stage "三档质量与 X-Ray 合成" 36 "$LOG_DIR/quality.log" "$SELFTEST" --render-quality
 run_stage "智能批量导出与中断恢复" "" "$LOG_DIR/batch.log" "$SELFTEST" --batch
 run_stage "包预览与选择导出" "" "$LOG_DIR/package-preview.log" "$SELFTEST" --package-preview
@@ -137,10 +138,10 @@ fi
 SHARED_DIR=$(mktemp -d)
 if python3 "$REPO/tools/testdata/make_shared_texture_scene.py" "$SHARED_DIR" >/dev/null 2>&1; then
   run_stage "共享单纹理场景队列" 5 "$LOG_DIR/shared.log" "$SELFTEST" --scene-queue "$SHARED_DIR/scene.pkg" 400 320
-  run_stage "场景图片三种导出内容" 38 "$LOG_DIR/scene-export-content.log" "$SELFTEST" --scene-export-content "$SHARED_DIR"
+  run_stage "场景图片双模式与历史任务" 38 "$LOG_DIR/scene-export-content.log" "$SELFTEST" --scene-export-content "$SHARED_DIR"
 else
   unverified "共享单纹理场景队列（素材生成失败）"
-  unverified "场景图片三种导出内容（素材生成失败）"
+  unverified "场景图片双模式与历史任务（素材生成失败）"
 fi
 rm -rf "$SHARED_DIR"
 

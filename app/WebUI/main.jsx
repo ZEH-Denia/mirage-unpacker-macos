@@ -7,8 +7,7 @@ import { GlassSearch } from "./.reference/src/components/liquid-glass/glass-sear
 import { GlassSelect } from "./.reference/src/components/liquid-glass/glass-select"
 import { GlassTabs } from "./.reference/src/components/liquid-glass/glass-tabs"
 import {
-  GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuSeparator,
-  GlassMenuSub, GlassMenuSubContent, GlassMenuSubTrigger, GlassMenuTrigger,
+  GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger,
 } from "./.reference/src/components/liquid-glass/glass-menu"
 import { GlassDialog, GlassDialogClose, GlassDialogContent, GlassDialogDescription, GlassDialogFooter, GlassDialogTitle } from "./.reference/src/components/liquid-glass/glass-dialog"
 import OperationsWorkspace from "./OperationsWorkspace"
@@ -44,8 +43,9 @@ const send = (action, payload = {}) => window.webkit?.messageHandlers.pkd?.postM
 const filters = { all: "grid", extractable: "package", notExtracted: "package", extracted: "check", favorites: "star", recent: "clock" }
 const empty = { route: "library", items: [], selected: [], filters: [], sorts: [], jobs: [], filter: "all", xray: false, sidebar: true, showThumbnails: true }
 const surface = window.pkdSurface || "workspace"
-const modes = [
-  ["full", "完整解包"], ["composite", "仅导出整图"], ["layers", "仅导出散件"], ["both", "导出整图和散件"],
+const exportChoices = [
+  ["complete", "只要整图", "只导出一张整图"],
+  ["both", "整图＋全部散件", "导出全部散件和一张整图"],
 ]
 
 const thumbnailCache = new Map()
@@ -320,14 +320,21 @@ function ExportBar({ state }) {
     </div>
     {state.focused?.canExtract && <GlassButton size="sm" className="compact-pill preview-trigger" aria-label="预览包内容" title="预览包内容（⌥⌘P）"
       icon={<Icon name="preview"/>} onClick={() => send("previewPackage")}>预览</GlassButton>}
-    <GlassButton size="sm" className="square-control" aria-label="图片导出规则" title="场景质量与图片导出规则"
-      aria-pressed={state.filteredExport} icon={<Icon name="settings"/>} onClick={() => send("exportRules")}/>
+    <div className="export-choices" role="radiogroup" aria-label="每张壁纸的导出内容">
+      {exportChoices.map(([value, label, description]) =>
+        <label key={value} title={description}>
+          <input type="radio" name="sceneImageContent" value={value} aria-label={description}
+            disabled={state.pendingConfirmation} checked={(state.exportContent || "complete") === value}
+            onChange={() => send("chooseExportContent", { value })}/>
+          <span>{label}</span>
+        </label>)}
+    </div>
     <GlassActionButton className="primary-action" material="tinted" size="xs" separateArrow={false}
       onAction={start} resetKey={reset} resetAfter={2600}
       pendingLabel={state.pendingConfirmation ? "等待确认" : status || "准备导出"}
       successLabel="已完成" errorLabel={status || "查看队列结果"}
       disabled={!enabled}>
-      {state.exportTitle || "导出"}
+      导出
     </GlassActionButton>
   </footer>
 }
@@ -431,17 +438,10 @@ function App() {
             </GlassMenuTrigger>
             <GlassMenuContent align="end">
               <GlassMenuItem onSelect={() => send("libraries")}>管理素材库…</GlassMenuItem>
-              <GlassMenuItem onSelect={() => send("exportRules")}>图片导出规则…</GlassMenuItem>
+              <GlassMenuItem onSelect={() => send("exportRules")}>合成画质…</GlassMenuItem>
               <GlassMenuItem onSelect={() => send("density")}>{state.compactGrid ? "标准网格" : "紧凑网格"}</GlassMenuItem>
               {state.filter === "recent" && <GlassMenuItem onSelect={() => send("clearRecent")}>清除最近使用</GlassMenuItem>}
               <GlassMenuItem onSelect={() => send("openOutputRoot")}>打开保存文件夹</GlassMenuItem>
-              <GlassMenuSeparator/>
-              <GlassMenuSub>
-                <GlassMenuSubTrigger disabled={!state.canExport}>选择本次导出方式</GlassMenuSubTrigger>
-                <GlassMenuSubContent>
-                  {modes.map(([id, label]) => <GlassMenuItem key={id} onSelect={() => send("export", { mode: id })}>{label}</GlassMenuItem>)}
-                </GlassMenuSubContent>
-              </GlassMenuSub>
             </GlassMenuContent>
           </GlassMenu>
           <GlassButton size="sm" className="square-control" icon={<Icon name="refresh"/>}

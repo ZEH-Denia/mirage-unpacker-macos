@@ -186,7 +186,7 @@ enum ReferenceInspector {
         let note: String?
         if let item, !item.isExtractable {
             note = "这张壁纸无法导出，可尝试选择其他壁纸。"
-        } else if scene, model.settings.sceneImageContent != .parts,
+        } else if scene,
                   let package = item?.pkgURL, let info = model.infoCache[package.path] {
             let kind = ExportAssessment(info: info).kind
             note = kind == .model || kind == .layered ? "导出的整图是静态图片，画面可能与播放时不同。" : nil

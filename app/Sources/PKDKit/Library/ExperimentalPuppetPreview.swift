@@ -302,7 +302,11 @@ public enum ExperimentalPuppetPreview {
             let metadata = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
             let imageWidth = metadata?[kCGImagePropertyPixelWidth] as? Int ?? 0
             let imageHeight = metadata?[kCGImagePropertyPixelHeight] as? Int ?? 0
-            let hasNoAlpha = metadata?[kCGImagePropertyHasAlpha] as? Bool == false
+            // ImageIO omits the alpha key on some JPEGs. Only treat the
+            // detected JPEG format as opaque when this metadata is absent.
+            let hasAlpha = metadata?[kCGImagePropertyHasAlpha] as? Bool
+            let hasNoAlpha = hasAlpha == false ||
+                (hasAlpha == nil && source.flatMap { CGImageSourceGetType($0) as String? } == "public.jpeg")
             if abs(origin[0] - CGFloat(w) / 2) < 0.00001,
                abs(origin[1] - CGFloat(h) / 2) < 0.00001,
                abs(size[0] - CGFloat(w)) < 0.00001, abs(size[1] - CGFloat(h)) < 0.00001,

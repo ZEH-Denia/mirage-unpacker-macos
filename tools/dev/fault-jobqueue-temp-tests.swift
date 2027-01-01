@@ -123,7 +123,8 @@ struct JobQueueTempTests {
                                    imageExportDestination: base.appendingPathComponent("single"), sceneImageContent: .both)[0]
         for _ in 0..<200 where !single.state.isTerminal { await sleep(0.05) }
         check("single TEX is converted in both mode even when full extraction keeps TEX",
-              single.state == .succeeded && single.exportedImages?.files == ["simple.png"] && !settings.convertTextures,
+              single.state == .succeeded && single.exportedImages?.files.contains("simple.png") == true &&
+              single.exportedImages?.sceneFilename != nil && single.exportedImages?.files.count == 2 && !settings.convertTextures,
               single.state.label)
         defaults.removePersistentDomain(forName: suite)
         if failures.isEmpty { print("ALL JOBQUEUE TEMP TESTS PASSED") }
