@@ -80,15 +80,63 @@ final class LineBox: @unchecked Sendable {
 /// 最后几行（含 `Done` 哨兵）会丢失，导致成败判定失效。
 public final class RealProcessRunner: ProcessRunning, @unchecked Sendable {
     private let stateLock = NSLock()
-    private var process: Process?
-    private var cancelled = false
+    // Cancellation refers to a single run, never to a later use of this runner.
+    private final class Invocation: @unchecked Sendable {
+        let process = Process()
+        private let lock = NSLock()
+        private var launched = false
+        private var cancelled = false
+        private var immediateSignalSent = false
+
+        var wasCancelled: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelled
+        }
+
+        func markLaunched() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            launched = true
+            return cancelled
+        }
+
+        func requestCancellation(immediate: Bool = false) -> Process? {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelled = true
+            guard launched, !immediateSignalSent else { return nil }
+            if immediate { immediateSignalSent = true }
+            return process
+        }
+
+        func cancelImmediately() {
+            guard let process = requestCancellation(immediate: true), process.isRunning else { return }
+            kill(process.processIdentifier, SIGKILL)
+        }
+    }
+
+    private var active: Invocation?
 
     public init() {}
 
     public func run(_ request: ProcessRequest,
                     onStdoutLine: @escaping @Sendable (String) -> Void,
                     onStderrLine: @escaping @Sendable (String) -> Void) async throws -> ProcessOutput {
-        let process = Process()
+        let invocation = Invocation()
+        install(invocation)
+        defer { clear(invocation) }
+        return try await withTaskCancellationHandler {
+            try await execute(request, invocation: invocation, onStdoutLine: onStdoutLine, onStderrLine: onStderrLine)
+        } onCancel: {
+            invocation.cancelImmediately()
+        }
+    }
+
+    private func execute(_ request: ProcessRequest, invocation: Invocation,
+                         onStdoutLine: @escaping @Sendable (String) -> Void,
+                         onStderrLine: @escaping @Sendable (String) -> Void) async throws -> ProcessOutput {
+        let process = invocation.process
         if request.superviseParentDeath {
             let launch = Self.supervisedLaunch(for: request)
             process.executableURL = launch.executable
@@ -110,8 +158,6 @@ public final class RealProcessRunner: ProcessRunning, @unchecked Sendable {
         process.standardOutput = outPipe
         process.standardError = errPipe
 
-        install(process)
-
         let box = LineBox()
         let group = DispatchGroup()
         let ioQueue = DispatchQueue(label: "pkd.repkg.io", qos: .userInitiated, attributes: .concurrent)
@@ -119,13 +165,19 @@ public final class RealProcessRunner: ProcessRunning, @unchecked Sendable {
         let startedAt = Date()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             // 先注册退出回调，确保短命进程退出后也能收到通知。
+            guard !invocation.wasCancelled && !Task.isCancelled else {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
             process.terminationHandler = { _ in continuation.resume() }
             do {
                 try process.run()
+                // If cancellation arrived while run() was launching, the caller
+                // could not safely signal the not-yet-running process.
+                if invocation.markLaunched() { invocation.cancelImmediately() }
             } catch {
                 process.terminationHandler = nil
-                clearProcess()
-                continuation.resume(throwing: error)
+                continuation.resume(throwing: invocation.wasCancelled ? CancellationError() : error)
                 return
             }
 
@@ -139,25 +191,27 @@ public final class RealProcessRunner: ProcessRunning, @unchecked Sendable {
         }
 
         // 两个读循环都读到 EOF 并冲刷完残留行，才认为输出投递完毕
-        Self.waitForReaders(group)
+        // A cancelled wrapper may exit before its monitor closes both pipes.
+        // Drain them without blocking a cooperative executor thread.
+        await withCheckedContinuation { continuation in
+            group.notify(queue: ioQueue) { continuation.resume() }
+        }
 
         let duration = Date().timeIntervalSince(startedAt)
-
-        let wasCancelled = clearProcessAndReadCancellation()
 
         return ProcessOutput(
             exitCode: process.terminationStatus,
             terminatedBySignal: process.terminationReason == .uncaughtSignal,
             stdoutLines: box.stdout,
             stderrLines: box.stderr,
-            wasCancelled: wasCancelled,
+            wasCancelled: invocation.wasCancelled || Task.isCancelled,
             duration: duration
         )
     }
 
     /// 三级取消：SIGINT（repkg 在条目边界响应）→ SIGTERM → SIGKILL。
     public func cancel(grace: TimeInterval) async {
-        guard let process = takeProcessForCancel(), process.isRunning else { return }
+        guard let process = current()?.requestCancellation(), process.isRunning else { return }
 
         process.interrupt()
         if await Self.waitForExit(process, timeout: grace) { return }
@@ -170,43 +224,26 @@ public final class RealProcessRunner: ProcessRunning, @unchecked Sendable {
         }
     }
 
-    /// 同步读取并置位取消标志（`NSLock.unlock()` 不能出现在 async 上下文里）。
-    private func takeProcessForCancel() -> Process? {
+    private func current() -> Invocation? {
         stateLock.lock()
-        let current = process
-        cancelled = true
-        stateLock.unlock()
-        return current
+        defer { stateLock.unlock() }
+        return active
     }
 
-    private func install(_ process: Process) {
+    private func install(_ invocation: Invocation) {
         stateLock.lock()
-        self.process = process
-        cancelled = false
+        active = invocation
         stateLock.unlock()
     }
 
-    private func clearProcess() {
+    private func clear(_ invocation: Invocation) {
         stateLock.lock()
-        process = nil
+        if active === invocation { active = nil }
         stateLock.unlock()
-    }
-
-    private func clearProcessAndReadCancellation() -> Bool {
-        stateLock.lock()
-        let wasCancelled = cancelled
-        process = nil
-        stateLock.unlock()
-        return wasCancelled
-    }
-
-    private static func waitForReaders(_ group: DispatchGroup) {
-        group.wait()
     }
 
     public func cancelImmediately() {
-        guard let process = takeProcessForCancel(), process.isRunning else { return }
-        kill(process.processIdentifier, SIGKILL)
+        current()?.cancelImmediately()
     }
 
     private static func waitForExit(_ process: Process, timeout: TimeInterval) async -> Bool {

@@ -56,6 +56,7 @@ struct SupervisorTests {
         }
 
         print("Supervisor tests — \(root.path)")
+        await testTaskCancellation()
         await testNormalExit()
         await testCancellation()
         await testImmediateCancel()
@@ -65,6 +66,33 @@ struct SupervisorTests {
 
         if failures.isEmpty { print("ALL SUPERVISOR TESTS PASSED") }
         else { print("FAILURES: \(failures.joined(separator: ", "))"); exit(1) }
+    }
+
+    static func testTaskCancellation() async {
+        let marker = root.appendingPathComponent("cancelled-before-launch")
+        let runner = RealProcessRunner()
+        let request = ProcessRequest(executable: URL(fileURLWithPath: "/usr/bin/touch"), arguments: [marker.path])
+        let before = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await runner.run(request, onStdoutLine: { _ in }, onStderrLine: { _ in })
+        }
+        let prevented: Bool
+        do { prevented = try await before.value.wasCancelled }
+        catch { prevented = error is CancellationError }
+        check("a cancelled task never launches an engine", prevented && !FileManager.default.fileExists(atPath: marker.path))
+
+        let slow = ProcessRequest(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["2"])
+        let during = Task { try await runner.run(slow, onStdoutLine: { _ in }, onStderrLine: { _ in }) }
+        await sleep(0.1)
+        let start = Date()
+        during.cancel()
+        let stopped: Bool
+        do { stopped = try await during.value.wasCancelled }
+        catch { stopped = error is CancellationError }
+        check("task cancellation stops the running engine", stopped && Date().timeIntervalSince(start) < 1.5)
+        let again = try? await runner.run(request, onStdoutLine: { _ in }, onStderrLine: { _ in })
+        check("runner reuse after cancellation", again?.exitCode == 0 && again?.wasCancelled == false &&
+              FileManager.default.fileExists(atPath: marker.path))
     }
 
     static func testNormalExit() async {

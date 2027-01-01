@@ -76,7 +76,13 @@ final class ExtractLinePump: @unchecked Sendable {
         lock.unlock()
 
         onEvent(event)
-        onProgress(progress)
+        // Keep all log events, but don't send unchanged progress for log-only lines.
+        switch event {
+        case .entryExtracting, .entrySkipped, .textureReading, .done:
+            onProgress(progress)
+        default:
+            break
+        }
     }
 
     func snapshot() -> Snapshot {
@@ -123,6 +129,7 @@ public final class RepkgSession: @unchecked Sendable {
     }
 
     public func info(for pkg: URL) async -> Result<PkgInfo, InfoFailure> {
+        guard !Task.isCancelled else { return .failure(.processFailed("已取消")) }
         if let cached = await packageInfoCache.load(for: pkg) {
             return .success(cached)
         }
@@ -138,8 +145,10 @@ public final class RepkgSession: @unchecked Sendable {
             return .failure(.processFailed(error.localizedDescription))
         }
 
+        guard !output.wasCancelled else { return .failure(.processFailed("已取消")) }
         var parser = PkgInfoParser()
         for line in output.stdoutLines {
+            guard !Task.isCancelled else { return .failure(.processFailed("已取消")) }
             parser.feed(line)
         }
 
@@ -190,11 +199,12 @@ public final class RepkgSession: @unchecked Sendable {
                 onStderrLine: { _ in }
             )
         } catch {
+            let cancelled = error is CancellationError || Task.isCancelled
             return ExtractReport(
-                verdict: .failed(.crashed),
+                verdict: cancelled ? .cancelled : .failed(.crashed),
                 entriesExtracted: 0,
                 entriesSkipped: 0,
-                warnings: ["无法启动 repkg：\(error.localizedDescription)"],
+                warnings: cancelled ? [] : ["无法启动 repkg：\(error.localizedDescription)"],
                 missingEntries: [],
                 stderrTail: [],
                 exitCode: -1,
@@ -204,9 +214,13 @@ public final class RepkgSession: @unchecked Sendable {
         }
 
         let state = pump.snapshot()
-        let outputFileCount = Self.countFiles(in: request.outputDirectory)
-        let missing = Self.missingEntries(expected: expected, in: request.outputDirectory, request: request)
-        let unverified = Self.unverifiedSkippedEntries(state.skippedPaths, expected: expected, request: request)
+        // An interrupted extraction has no complete output to validate. Avoid walking
+        // temporary files after the user has already advanced to a different preview.
+        let cancelled = output.wasCancelled || state.sawTerminating || Task.isCancelled
+        let outputFileCount = cancelled ? 0 : Self.countFiles(in: request.outputDirectory)
+        let missing = cancelled ? [] : Self.missingEntries(expected: expected, in: request.outputDirectory, request: request)
+        let unverified = cancelled || Task.isCancelled ? [] :
+            Self.unverifiedSkippedEntries(state.skippedPaths, expected: expected, request: request)
         var warnings = state.warnings
         if !unverified.isEmpty {
             let names = unverified.prefix(3).joined(separator: "、")
@@ -221,7 +235,7 @@ public final class RepkgSession: @unchecked Sendable {
         facts.stderrLines = output.stderrLines
         facts.warningCount = state.warnings.count
         facts.outputFileCount = outputFileCount
-        facts.wasCancelled = output.wasCancelled
+        facts.wasCancelled = cancelled || Task.isCancelled
         facts.missingEntries = missing
         facts.hasUnverifiedSkippedEntries = !unverified.isEmpty
         facts.sawUnrecognizedExtension = output.stdoutLines.contains { $0.hasPrefix("Unrecognized file extension: ") }
@@ -260,6 +274,7 @@ public final class RepkgSession: @unchecked Sendable {
 
         var count = 0
         for case let url as URL in enumerator {
+            if Task.isCancelled { break }
             if (try? url.resourceValues(forKeys: Set(keys)))?.isRegularFile == true {
                 count += 1
                 if count > 50000 { break }
@@ -274,6 +289,7 @@ public final class RepkgSession: @unchecked Sendable {
 
         var missing: [String] = []
         for entry in expected.entries {
+            if Task.isCancelled { break }
             if let filters = request.onlyExtensions, !filters.isEmpty {
                 let matches = filters.contains { entry.path.lowercased().hasSuffix(".\($0.lowercased())") }
                 if !matches { continue }
