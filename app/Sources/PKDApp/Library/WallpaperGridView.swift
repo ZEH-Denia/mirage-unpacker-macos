@@ -1,344 +1,303 @@
 import SwiftUI
-import AppKit
 import PKDKit
 
-/// 素材库的搜索、筛选和壁纸网格。
+/// Use the width proposed by the split view (after sidebar, inspector and safe area),
+/// including during live resize. Keyboard navigation uses the same column count.
+struct WallpaperGridLayout: Equatable {
+    let columnCount: Int
+    let tileWidth: CGFloat
+    let horizontalInset: CGFloat
+    let columnSpacing: CGFloat
+    let rowSpacing: CGFloat
+
+    init(width: CGFloat, target: CGFloat, compact: Bool, list: Bool, pinchColumns: Int? = nil) {
+        let width = width.isFinite ? min(32_768, max(width, 1)) : 1
+        let inset: CGFloat = width < 600 ? 12 : 16
+        let gap: CGFloat = compact ? 8 : 10
+        let usable = max(width - 2 * inset, 1)
+        let preferred = Self.clamp(target)
+        let suggested = Int(((usable + gap) / (preferred + gap)).rounded())
+        let limit = max(1, Int((usable + gap) / (AppearanceSettings.thumbnailRange.lowerBound + gap)))
+        let n = list ? 1 : min(max(1, pinchColumns ?? suggested), limit)
+        columnCount = n
+        horizontalInset = inset
+        columnSpacing = gap
+        rowSpacing = list ? 2 : (compact ? 14 : 20)
+        tileWidth = (usable - gap * CGFloat(n - 1)) / CGFloat(n)
+    }
+
+    static func clamp(_ value: CGFloat) -> CGFloat {
+        let range = AppearanceSettings.thumbnailRange
+        return value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : range.lowerBound
+    }
+
+    func destination(from index: Int, count: Int, key: KeyEquivalent) -> Int? {
+        guard (0..<count).contains(index) else { return nil }
+        switch key {
+        case .leftArrow: return columnCount > 1 && index > 0 ? index - 1 : nil
+        case .rightArrow: return columnCount > 1 && index + 1 < count ? index + 1 : nil
+        case .upArrow: return index >= columnCount ? index - columnCount : nil
+        case .downArrow:
+            guard index / columnCount < (count - 1) / columnCount else { return nil }
+            return min(count - 1, index + columnCount)
+        default: return nil
+        }
+    }
+}
+
 struct WallpaperGridView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
-    @EnvironmentObject private var accessibility: AccessibilitySettings
-    @Environment(\.accessibilityReduceMotion) private var accessibilityReduceMotion
-    @FocusState private var isSearchFocused: Bool
-    @State private var glassArtwork: CGImage?
-    @State private var glassHeaderSize: CGSize = .zero
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var pinchColumns: Int?
+    @FocusState private var focusedID: String?
+    @State private var keyboardTarget: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            headerPanel
-                .padding(.horizontal, PKD.Layout.libraryInset)
-                .padding(.top, PKD.Space.xs)
-            LibraryFilterBar()
-            if model.filter == .recent {
-                HStack {
-                    Spacer()
-                    Button("清空最近使用") { model.clearRecent() }.controlSize(.small)
-                }.padding(.horizontal, PKD.Layout.libraryInset).padding(.bottom, PKD.Space.xs)
+            notices
+            if model.filteredItems.isEmpty {
+                emptyState
+            } else {
+                GeometryReader { proxy in
+                    let layout = layout(for: proxy.size.width, pinch: pinchColumns)
+                    browser(layout: layout)
+                        .simultaneousGesture(pinch(in: proxy.size.width),
+                                             including: appearance.showThumbnails ? .all : .subviews)
+                }
             }
-            grid
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
         .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty else { return false }
             model.importWallpapers(urls)
-            return !urls.isEmpty
+            return true
         } isTargeted: { model.isDropTargeted = $0 }
         .overlay {
             if model.isDropTargeted {
-                RoundedRectangle(cornerRadius: 12).strokeBorder(PKD.Palette.accent, lineWidth: 3)
-                    .overlay { Text("拖入壁纸包或文件夹").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8)) }
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 3)
+                    .overlay {
+                        Label("释放以导入壁纸", systemImage: "arrow.down.doc")
+                            .padding(14).background(.regularMaterial, in: Capsule())
+                    }
+                    .padding(6)
                     .allowsHitTesting(false)
             }
         }
     }
 
-    // MARK: - 页头
-
-    private var usesClearGlass: Bool {
-        appearance.effectiveGlassMode == .native &&
-            !accessibility.reduceTransparency && !accessibility.increaseContrast
+    private func layout(for width: CGFloat, target: CGFloat? = nil, pinch: Int? = nil) -> WallpaperGridLayout {
+        WallpaperGridLayout(width: width, target: target ?? appearance.thumbnailSize,
+                            compact: appearance.density == .compact, list: !appearance.showThumbnails,
+                            pinchColumns: pinch)
     }
 
-    private var glassPreviewURL: URL? {
-        guard usesClearGlass, appearance.showThumbnails else { return nil }
-        return model.focusedItem?.previewURL ?? model.filteredItems.first?.previewURL
-    }
-
-    @ViewBuilder
-    private var headerPanel: some View {
-        if usesClearGlass {
-            let shape = RoundedRectangle(cornerRadius: PKD.Radius.panel)
-            header
-                .coordinateSpace(name: LibraryGlassBackdrop.coordinateSpace)
-                .background { LibraryGlassBackdrop(image: glassArtwork) }
-                .onGeometryChange(for: CGSize.self, of: \.size) {
-                    glassHeaderSize = $0
-                }
-                .clipShape(shape)
-                .overlay {
-                    shape.strokeBorder(PKD.Palette.hairline, lineWidth: 1).allowsHitTesting(false)
-                }
-                .task(id: "\(glassPreviewURL?.path ?? ""):\(model.thumbnailRevision)") { await loadGlassArtwork(glassPreviewURL) }
-        } else {
-            header.pkdWorkspacePanel()
-        }
-    }
-
-    private var header: some View {
-        HStack(alignment: .center, spacing: PKD.Space.s) {
-            VStack(alignment: .leading, spacing: PKD.Space.xxs) {
-                Text(model.filter == .all ? "素材库" : model.filter.label)
-                    .font(appearance.pageTitleFont.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-
-                Text(subtitle)
-                    .font(.caption)
-                    .monospacedDigit()
-                    .foregroundStyle(PKD.Palette.secondary)
-                    .lineLimit(2)
-
-                if hiddenSelectionCount > 0 {
-                    Button("清除隐藏选择") { model.clearHiddenSelection() }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                        .help("取消选择隐藏的素材")
-                }
+    /// Only change the number of columns when crossing a threshold. Store one size
+    /// on completion instead of publishing a new setting for every gesture event.
+    private func pinch(in width: CGFloat) -> some Gesture {
+        let start = appearance.thumbnailSize
+        return MagnifyGesture(minimumScaleDelta: 0.025)
+            .updating($pinchColumns) { event, columns, transaction in
+                transaction.disablesAnimations = true
+                columns = layout(for: width, target: start * event.magnification).columnCount
             }
-            .layoutPriority(1)
-
-            Spacer(minLength: 0)
-
-            HStack(spacing: PKD.Space.xs) {
-                searchField
-                    .frame(minWidth: 130, maxWidth: PKD.Size.searchWidth)
-
-                importButton
+            .onEnded { event in
+                guard appearance.showThumbnails else { return }
+                appearance.thumbnailSize = WallpaperGridLayout.clamp((start * event.magnification).rounded())
             }
-        }
-        .padding(.horizontal, PKD.Layout.libraryInset)
-        .padding(.vertical, PKD.Space.s)
     }
 
-    private var importButton: some View {
-        let button = Button {
-            model.chooseLocalPackages()
-        } label: {
-            let label = Label("打开壁纸包…", systemImage: "folder.badge.plus")
-            if usesClearGlass {
-                label
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, PKD.Control.hPadding)
-                    .frame(height: PKD.Control.fieldHeight)
-                    .contentShape(Capsule())
-                    .background { lensArtwork }
-                    .pkdGlass(in: Capsule(), interactive: true, clear: true)
-            } else {
-                label
-            }
-        }
-        return Group {
-            if usesClearGlass {
-                button.buttonStyle(.plain)
-            } else {
-                button.buttonStyle(PKDPillStyle(prominent: true))
-            }
-        }
-        .fixedSize()
-        .help("打开壁纸包或文件夹（⌘O），也可拖入素材库")
-        .disabled(model.isImporting)
-    }
-
-    private var subtitle: String {
-        var parts: [String] = []
-        parts.append("\(model.filteredItems.count) 项")
-        if !model.searchText.isEmpty { parts.append("搜索「\(model.searchText)」") }
-        if !model.selection.isEmpty { parts.append("将导出 \(model.extractableSelection.count) 张") }
-        if hiddenSelectionCount > 0 { parts.append("其中 \(hiddenSelectionCount) 项隐藏，不导出") }
-        return parts.joined(separator: " · ")
-    }
-
-    private var hiddenSelectionCount: Int {
-        model.selection.subtracting(Set(model.filteredItems.map(\.id))).count
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.caption)
-                .foregroundStyle(usesClearGlass ? Color.white : PKD.Palette.secondary)
-
-            ZStack(alignment: .leading) {
-                if usesClearGlass && model.searchText.isEmpty {
-                    Text("搜索壁纸")
-                        .font(.callout)
-                        .foregroundStyle(.white)
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
-                }
-                TextField(usesClearGlass ? "" : "搜索壁纸", text: $model.searchText)
-                    .textFieldStyle(.plain)
-                    .font(.callout)
-                    .foregroundColor(usesClearGlass ? .white : nil)
-                    .focused($isSearchFocused)
-                    .accessibilityLabel("搜索壁纸")
-            }
-
-            if !model.searchText.isEmpty {
-                Button {
-                    model.searchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(usesClearGlass ? Color.white.opacity(0.8) : PKD.Palette.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索")
-                .help("清除搜索")
-            }
-        }
-        .padding(.horizontal, PKD.Control.hPadding)
-        .frame(height: PKD.Control.fieldHeight)
-        .background { lensArtwork }
-        .pkdGlass(in: Capsule(), interactive: usesClearGlass, clear: true)
-        .overlay {
-            if isSearchFocused {
-                Capsule().strokeBorder(PKD.Palette.accent, lineWidth: 2).allowsHitTesting(false)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var lensArtwork: some View {
-        if usesClearGlass, let glassArtwork, glassHeaderSize != .zero {
-            LibraryGlassLens(image: glassArtwork, headerSize: glassHeaderSize)
-        }
-    }
-
-    private func loadGlassArtwork(_ url: URL?) async {
-        glassArtwork = nil
-        guard let url else { return }
-        let thumbnail = await Task.detached(priority: .utility) {
-            ThumbnailLoader.thumbnail(for: url, maxPixel: 480)
-        }.value
-        guard !Task.isCancelled else { return }
-        glassArtwork = thumbnail
-    }
-
-    // MARK: - 网格
-
-    private var columns: [GridItem] {
-        if !appearance.showThumbnails { return [GridItem(.flexible())] }
-        return [GridItem(
-            .adaptive(minimum: appearance.gridMin, maximum: appearance.gridMax),
-            spacing: appearance.gridSpacing
-        )]
-    }
-
-    private var grid: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: appearance.gridSpacing) {
-                ForEach(model.filteredItems) { item in
-                    WallpaperCard(
-                        item: item,
-                        isSelected: model.selection.contains(item.id),
-                        isExtracted: model.history.entry(for: item.id) != nil,
-                        xrayStatus: model.xrayState(for: item.id),
-                        isFavorite: model.collections.favoriteIDs.contains(item.id),
-                        onPreview: { model.openPreview(item) }
-                    ) {
-                        handleTap(item)
-                    }
-                    .id("\(item.id):\(model.thumbnailRevision)")
-                    .contextMenu {
-                        Button("预览包内容…") { model.openPreview(item) }.disabled(!item.isExtractable)
-                        Button(model.collections.favoriteIDs.contains(item.id) ? "取消收藏" : "收藏") { model.toggleFavorite(item) }
-                        if item.id.hasPrefix("local-") {
-                            Button("移出临时素材") { model.removeImported(item) }
-                        }
-                        Button(model.extractionActionTitle) {
-                            model.selection = [item.id]
-                            model.requestExtraction()
-                        }
-                        .disabled(!item.isExtractable)
-
-                        if model.history.entry(for: item.id) != nil {
-                            Button("打开保存文件夹") {
-                                model.openOutput(for: item)
+    private func browser(layout: WallpaperGridLayout) -> some View {
+        let column = GridItem(.flexible(minimum: 1), spacing: layout.columnSpacing, alignment: .top)
+        let columns = Array(repeating: column, count: layout.columnCount)
+        let targetPixels = Int(ceil(layout.tileWidth * displayScale / 128)) * 128
+        let thumb = min(1280, max(384, targetPixels))
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: layout.rowSpacing) {
+                    ForEach(model.filteredItems) { item in
+                        cell(item, thumbnailPixels: thumb)
+                            .id(item.id)
+                            .focusable()
+                            .focused($focusedID, equals: item.id)
+                            .onKeyPress(keys: [.space], phases: .down) { key in
+                                guard key.modifiers.isDisjoint(with: [.command, .control, .option]),
+                                      item.isExtractable else { return .ignored }
+                                preview(item)
+                                return .handled
                             }
-                        }
-
-                        Button("在 Finder 中显示") {
-                            model.revealInFinder(item.pkgURL ?? item.folderURL)
-                        }
+                            .onKeyPress(keys: [.return], phases: .down) { key in
+                                guard key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+                                handleTap(item)
+                                return .handled
+                            }
+                            .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
+                                        phases: [.down, .repeat]) { key in
+                                move(from: item.id, key: key, layout: layout, proxy: proxy)
+                            }
+                            .onAppear {
+                                if keyboardTarget == item.id {
+                                    focusedID = item.id
+                                    keyboardTarget = nil
+                                }
+                            }
+                            .contextMenu { menu(for: item) }
+                    }
+                }
+                .padding(.horizontal, layout.horizontalInset)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
+                .transaction { transaction in
+                    if appearance.reducesMotion(system: reduceMotion) || pinchColumns != nil {
+                        transaction.disablesAnimations = true
+                        transaction.animation = nil
                     }
                 }
             }
-            .animation(sortAnimation, value: model.sort)
-            // 密度切换不做过场动画：实测（400 卡）它会制造 13–19 次 CA Stalls、
-            // CPU p95 从 ~48% 抬到 ~114%，因为每帧都要重排整屏卡片；
-            // 逐帧过渡并不比重排本身更容易看清。排序动画只有 1–3 次 Stalls，保留。
-            .animation(layoutAnimation, value: model.isInspectorPresented)
-            // 排序菜单本身用 `withAnimation` 提交变更（LibraryFilterBar），只把三个
-            // `.animation` 置空拦不住它。减少动态效果时，这里直接把网格子树的动画关掉，
-            // 否则「设置 → 动效 → 关闭」下卡片仍会做约 240ms 的重新排列过渡。
-            .transaction { transaction in
-                if motionReduced {
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
+            .accessibilityLabel(appearance.showThumbnails ? "壁纸网格" : "壁纸列表")
+            .onAppear {
+                // Return from preview to the selected wallpaper, including after stepping.
+                if let item = model.focusedItem {
+                    proxy.scrollTo(item.id)
+                    focusedID = item.id
                 }
             }
-            .padding(.horizontal, PKD.Layout.libraryInset)
-            .padding(.bottom, PKD.Space.l)
-        }
-        .overlay {
-            if model.filteredItems.isEmpty {
-                emptyState
+            .onChange(of: appearance.showThumbnails) { _, _ in
+                if let item = model.focusedItem { proxy.scrollTo(item.id) }
+            }
+            .onChange(of: focusedID) { _, id in
+                if id != nil { keyboardTarget = nil }
             }
         }
     }
 
-    /// 减少动态效果时，网格的排序/密度/检查器重排不做过渡动画。
-    private var motionReduced: Bool {
-        appearance.reducesMotion(system: accessibilityReduceMotion)
+    private func cell(_ item: WallpaperItem, thumbnailPixels: Int) -> some View {
+        WallpaperCard(item: item, isSelected: model.selection.contains(item.id),
+                      isExtracted: model.history.entry(for: item.id) != nil,
+                      xrayStatus: model.xrayState(for: item.id),
+                      isFavorite: model.collections.favoriteIDs.contains(item.id),
+                      multiSelecting: model.isMultiSelecting,
+                      showThumbnail: appearance.showThumbnails,
+                      subtitle: model.itemSubtitle(item), revision: model.thumbnailRevision,
+                      maxPixel: thumbnailPixels, onTap: { handleTap(item) },
+                      onPreview: { preview(item) }, onFavorite: { model.toggleFavorite(item) })
     }
 
-    private var sortAnimation: Animation? {
-        motionReduced ? nil : .snappy(duration: 0.24)
+    @ViewBuilder
+    private func menu(for item: WallpaperItem) -> some View {
+        Button("预览壁纸") { preview(item) }.disabled(!item.isExtractable)
+        Button(model.collections.favoriteIDs.contains(item.id) ? "取消收藏" : "收藏") { model.toggleFavorite(item) }
+        Divider()
+        Button(model.extractionActionTitle) {
+            if model.selection.contains(item.id) {
+                model.requestExtraction()
+            } else {
+                model.requestExtraction(for: [item])
+            }
+        }
+        .disabled(!item.isExtractable)
+        if model.history.entry(for: item.id) != nil {
+            Button("查看导出结果") { model.showResults(for: item) }
+            Button("打开保存文件夹") { model.openOutput(for: item) }
+        }
+        Divider()
+        Button("在 Finder 中显示") { model.revealInFinder(item.pkgURL ?? item.folderURL) }
+        if item.id.hasPrefix("local-") {
+            Button("移出临时素材") { model.removeImported(item) }
+        }
     }
 
-    private var layoutAnimation: Animation? {
-        motionReduced ? nil : .snappy(duration: 0.2)
+    private func preview(_ item: WallpaperItem) {
+        guard item.isExtractable else { return }
+        // AppModel restores a single selection on close and preserves a batch.
+        model.openPreview(item)
+    }
+
+    private func handleTap(_ item: WallpaperItem) {
+        keyboardTarget = nil
+        focusedID = item.id
+        let event = NSApp.currentEvent
+        let flags = event?.modifierFlags ?? NSEvent.modifierFlags
+        let command = flags.contains(.command)
+        let shift = flags.contains(.shift)
+        let mouse = event?.type == .leftMouseDown || event?.type == .leftMouseUp
+        // Reading clickCount on keyDown throws an Objective-C exception.
+        if mouse, let clicks = event?.clickCount, clicks > 1 {
+            guard clicks == 2, !model.isMultiSelecting, !command, !shift else { return }
+            preview(item)
+            return
+        }
+        model.selectWallpaper(item.id, extend: command, range: shift, fromGrid: true)
+    }
+
+    private func move(from id: String, key: KeyPress, layout: WallpaperGridLayout,
+                      proxy: ScrollViewProxy) -> KeyPress.Result {
+        guard key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        let items = model.filteredItems
+        guard let current = items.firstIndex(where: { $0.id == id }),
+              let destination = layout.destination(from: current, count: items.count, key: key.key) else {
+            return .ignored
+        }
+        if key.modifiers.contains(.shift), model.selectionAnchor == nil {
+            model.selectionAnchor = id
+        }
+        let next = items[destination].id
+        model.selectWallpaper(next, extend: false, range: key.modifiers.contains(.shift), fromGrid: false)
+        keyboardTarget = next
+        proxy.scrollTo(next)
+        focusedID = next
+        return .handled
+    }
+
+    @ViewBuilder
+    private var notices: some View {
+        let hidden = model.selection.isEmpty ? 0 :
+            model.selection.subtracting(model.filteredItems.map(\.id)).count
+        if model.offlineLibraryCount > 0 {
+            notice("\(model.offlineLibraryCount) 个位置未载入", action: "管理素材库", perform: model.openLibraryManagement)
+        }
+        if hidden > 0 {
+            notice("\(hidden) 张已隐藏，本次不导出", action: "清除隐藏选择", perform: model.clearHiddenSelection)
+        }
+        if !model.filteredItems.isEmpty, let text = model.xrayNotice {
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.top, 6)
+        }
+    }
+
+    private func notice(_ text: String, action: String, perform: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(action, action: perform).buttonStyle(.link)
+        }
+        .font(.callout)
+        .padding(.horizontal, 16).padding(.top, 6)
     }
 
     private var emptyState: some View {
         ContentUnavailableView {
-            Label(
-                model.isScanning ? "正在扫描…" : "没有可显示的壁纸",
-                systemImage: model.isScanning ? "hourglass" : "photo.on.rectangle.angled"
-            )
+            Label(model.isScanning ? "正在扫描…" : "没有可显示的壁纸",
+                  systemImage: model.isScanning ? "hourglass" : "photo.on.rectangle.angled")
         } description: {
             Text(model.libraryEmptyMessage)
         } actions: {
             if model.onlyXRay || model.exportFilter != .any || !model.searchText.isEmpty {
                 Button("清除筛选") { model.clearLibraryFilters() }
+            } else if model.filteringSource {
+                Button("浏览全部位置") { model.showLibrary() }
+            } else if model.filter == .all {
+                Button("打开壁纸包…") { model.chooseLocalPackages() }.disabled(model.isScanning)
             } else {
-                Button("重新扫描") { model.refresh() }.disabled(model.isScanning)
+                Button("查看全部壁纸") { model.showLibrary() }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - 交互
-
-    /// 单击选中、⌘ 切换、⇧ 区间、双击打开预览。
-    ///
-    /// 不用 `.onTapGesture(count: 2)`：那会给单击加 250ms 延迟。
-    /// 修饰键直接读 `NSEvent.modifierFlags`，因为 SwiftUI 的点击手势拿不到。
-    private func handleTap(_ item: WallpaperItem) {
-        let currentEvent = NSApp.currentEvent
-        let flags = currentEvent?.modifierFlags ?? NSEvent.modifierFlags
-        let isCommand = flags.contains(.command)
-        let isShift = flags.contains(.shift)
-        // 只在鼠标事件上读取 clickCount：键盘触发的选中（Space/Return）不是鼠标事件，
-        // 在 keyDown 上取 clickCount 会抛 ObjC 异常，SwiftUI 吞掉后整段选中逻辑都不执行。
-        let isMouseEvent = currentEvent?.type == .leftMouseDown || currentEvent?.type == .leftMouseUp
-        let repeatedClick = isMouseEvent && (currentEvent?.clickCount ?? 0) > 1
-        if repeatedClick && (model.isMultiSelecting || isCommand || isShift) { return }
-
-        if repeatedClick, currentEvent?.clickCount == 2, item.isExtractable, !isCommand, !isShift {
-            model.selection = [item.id]
-            model.selectionAnchor = item.id
-            model.openPreview(item)
-            return
-        }
-
-        model.selectWallpaper(item.id, extend: isCommand, range: isShift, fromGrid: true)
     }
 }
