@@ -24,15 +24,15 @@ final class AppearanceSettings: ObservableObject {
 
         var label: String {
             switch self {
-            case .system: return "标准蓝"
+            case .system: return "跟随系统"
             case .blue: return "亮蓝"
             }
         }
 
         var color: Color {
             switch self {
-            case .system: return PKD.Palette.accent
-            case .blue: return PKD.Palette.vividBlue
+            case .system: return Color(nsColor: .controlAccentColor)
+            case .blue: return .blue
             }
         }
     }
@@ -97,6 +97,7 @@ final class AppearanceSettings: ObservableObject {
         static let accent = "pkd.appearance.accent"
         static let glass = "pkd.appearance.glass"
         static let density = "pkd.appearance.density"
+        static let thumbnailSize = "pkd.appearance.thumbnailSize"
         static let font = "pkd.appearance.font"
         static let motion = "pkd.appearance.motion"
         static let thumbnails = "pkd.appearance.thumbnails"
@@ -116,9 +117,34 @@ final class AppearanceSettings: ObservableObject {
         didSet { defaults.set(glassMode.rawValue, forKey: Keys.glass) }
     }
 
-    @Published var density: Density {
-        didSet { defaults.set(density.rawValue, forKey: Keys.density) }
+    static let thumbnailRange: ClosedRange<CGFloat> = 140...380
+    @Published private var thumbnailWidth: CGFloat
+    var thumbnailSize: CGFloat {
+        get { thumbnailWidth }
+        set {
+            guard newValue.isFinite else { return }
+            let width = Self.clampedThumbnailSize(newValue)
+            guard width != thumbnailWidth else { return }
+            thumbnailWidth = width
+            defaults.set(Double(width), forKey: Keys.thumbnailSize)
+            defaults.set(density.rawValue, forKey: Keys.density)
+        }
     }
+
+    // Older versions only stored a two-value grid density.
+    var density: Density {
+        get { thumbnailWidth < 210 ? .compact : .standard }
+        set { thumbnailSize = Self.thumbnailSize(for: newValue) }
+    }
+
+    private static func thumbnailSize(for density: Density) -> CGFloat {
+        density == .compact ? 160 : 254
+    }
+
+    private static func clampedThumbnailSize(_ width: CGFloat) -> CGFloat {
+        min(thumbnailRange.upperBound, max(thumbnailRange.lowerBound, width))
+    }
+
 
     @Published var fontScale: FontScale {
         didSet { defaults.set(fontScale.rawValue, forKey: Keys.font) }
@@ -138,7 +164,9 @@ final class AppearanceSettings: ObservableObject {
         theme = Theme(rawValue: defaults.string(forKey: Keys.theme) ?? "") ?? .system
         accent = Accent(rawValue: defaults.string(forKey: Keys.accent) ?? "") ?? .system
         glassMode = GlassMode(rawValue: defaults.string(forKey: Keys.glass) ?? "") ?? .native
-        density = Density(rawValue: defaults.string(forKey: Keys.density) ?? "") ?? .standard
+        let density = Density(rawValue: defaults.string(forKey: Keys.density) ?? "") ?? .standard
+        let width = CGFloat(defaults.double(forKey: Keys.thumbnailSize))
+        thumbnailWidth = width.isFinite && width > 0 ? Self.clampedThumbnailSize(width) : Self.thumbnailSize(for: density)
         fontScale = FontScale(rawValue: defaults.string(forKey: Keys.font) ?? "") ?? .standard
         motionMode = MotionMode(rawValue: defaults.string(forKey: Keys.motion) ?? "") ?? .system
         showThumbnails = defaults.object(forKey: Keys.thumbnails) as? Bool ?? true
@@ -191,14 +219,8 @@ final class AppearanceSettings: ObservableObject {
     }
 
     /// 网格卡片最小宽度：密度直接决定一屏能放几列
-    var gridMin: CGFloat {
-        switch density {
-        case .compact: return 160
-        case .standard: return PKD.Size.gridMin
-        }
-    }
+    var gridMin: CGFloat { thumbnailSize }
 
-    /// 网格卡片最大宽度，避免拉宽后卡片变得过大
     var gridMax: CGFloat {
         gridMin + 80
     }
@@ -260,20 +282,27 @@ final class AppearanceSettings: ObservableObject {
     }
 
     func applyTheme() {
-        NSApp.appearance = nsAppearance
+        NSApp?.appearance = nsAppearance
     }
 
-    func reset() {
+    var hasCustomStyle: Bool {
+        theme != .system || accent != .system || glassMode != .native || motionMode != .system
+    }
+
+    func useSystemStyle() {
         theme = .system
         accent = .system
         glassMode = .native
+        motionMode = .system
+    }
+
+    func reset() {
+        useSystemStyle()
         density = .standard
         fontScale = .standard
-        motionMode = .system
         showThumbnails = true
     }
 
-    /// 清理 1.3.0 及更早版本留下的皮肤参数
     static func purgeLegacyKeys(defaults: UserDefaults = .standard) {
         let legacy = [
             "pkd.glass.enabled", "pkd.glass.blur", "pkd.glass.tintHue", "pkd.glass.tintStrength",
