@@ -77,7 +77,7 @@ struct RootView: View {
         )
         .background(WindowScrollStyler())
         .sheet(item: $model.studioPanel) { panel in
-            StudioSheet(panel: panel).environmentObject(model)
+            StudioSheet(panel: panel).environmentObject(model).environmentObject(appearance)
         }
         .sheet(item: $model.exportGallery) { request in
             ReferencePane(surface: .gallery, galleryRequest: request, closeGallery: { model.exportGallery = nil }) {
@@ -252,7 +252,7 @@ struct RootView: View {
             if model.nav.isLibrary {
                 Button("预览包内容…") { model.openPreview(model.focusedItem) }
                     .disabled(model.focusedItem?.isExtractable != true)
-                Button("管理素材库…") { model.studioPanel = .libraries }
+                Button("管理素材库…") { model.openLibraryManagement() }
                 Button("合成画质…") { model.studioPanel = .rules }
                 if model.filteringSource { Button("显示所有素材库") { model.showLibrary() } }
                 Divider()
@@ -283,7 +283,7 @@ struct RootView: View {
                 } label: {
                     Label("重试失败任务", systemImage: "arrow.clockwise.circle")
                 }
-                .disabled(model.queue.failedCount == 0)
+                .disabled(model.queue.retryableFailedCount == 0)
 
                 Button {
                     model.queue.removeFinished()
@@ -358,13 +358,15 @@ extension AppModel {
     func exportConfirmationMessage(_ request: ConfirmRequest) -> String {
         let count = request.items.count
         let contents = request.sceneImageContent == .complete ? "一张整图" : "一张整图和全部图片散件"
+        let folder = (settings.imageExportRoot.path as NSString).abbreviatingWithTildeInPath
         var lines = [
             "已选 \(count) 张壁纸，每张保存\(contents)。",
-            "保存到「\(FileManager.default.displayName(atPath: settings.imageExportRoot.path))」",
+            "保存到「\(folder)」",
             "遇到同名图片时：\(settings.imageConflictPolicy.title)"
         ]
 
         for check in request.diskChecks {
+            if let available = check.available, available >= check.required { continue }
             let required = ByteCountFormatter.string(fromByteCount: check.required, countStyle: .file)
             guard let available = check.available else {
                 lines.append("\(check.label)预计需要 \(required)，无法读取剩余空间。")

@@ -20,17 +20,14 @@ enum NavItem: Hashable, Identifiable {
     var title: String {
         switch self {
         case .library(let filter): return filter.label
-        case .queue: return "队列"
-        case .storage: return "存储"
+        case .queue: return "导出队列"
+        case .storage: return "存储管理"
         }
     }
 
     var icon: String {
         switch self {
         case .library(.all): return "square.grid.2x2"
-        case .library(.extractable): return "shippingbox"
-        case .library(.notExtracted): return "circle.dashed"
-        case .library(.extracted): return "checkmark.circle"
         case .library(.favorites): return "star"
         case .library(.recent): return "clock"
         case .queue: return "tray.full"
@@ -38,12 +35,9 @@ enum NavItem: Hashable, Identifiable {
         }
     }
 
-    /// 侧栏顺序：四个筛选档
+    /// 侧栏顺序：主导航，只显示三个常用入口
     static let libraryItems: [NavItem] = [
         .library(.all),
-        .library(.extractable),
-        .library(.notExtracted),
-        .library(.extracted),
         .library(.favorites),
         .library(.recent),
     ]

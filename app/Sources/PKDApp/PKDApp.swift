@@ -68,7 +68,7 @@ struct PKDApp: App {
                 Button("预览包内容…") { model.openPreview(model.focusedItem) }
                     .keyboardShortcut("p", modifiers: [.command, .option])
                     .disabled(!model.isReady || model.focusedItem?.isExtractable != true)
-                Button("管理素材库…") { model.studioPanel = .libraries }
+                Button("管理素材库…") { model.openLibraryManagement() }
                     .disabled(!model.isReady)
                 Button("合成画质…") { model.studioPanel = .rules }
                     .disabled(!model.isReady)
@@ -83,12 +83,6 @@ struct PKDApp: App {
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(!model.isReady || model.extractableSelection.isEmpty)
-
-                Button("取消全部任务") {
-                    model.queue.cancelAll()
-                }
-                .keyboardShortcut(".", modifiers: .command)
-                .disabled(!model.isReady || !model.queue.jobs.contains(where: { $0.state.canCancel }))
 
                 Divider()
 
@@ -131,10 +125,10 @@ struct PKDApp: App {
             CommandMenu("任务") {
                 Button(model.queue.isPaused ? "继续队列" : "暂停队列") {
                     if model.queue.isPaused { model.queue.resume() } else { model.queue.pause() }
-                }.disabled(!model.isReady)
+                }.disabled(!model.isReady || !(model.queue.canPause || model.queue.isPaused))
 
                 Button("重试失败任务") { model.queue.retryAllFailed() }
-                    .disabled(!model.isReady || model.queue.failedCount == 0)
+                    .disabled(!model.isReady || model.queue.retryableFailedCount == 0)
 
                 Button("清除已完成任务") { model.queue.removeFinished() }
                     .disabled(!model.isReady || !model.queue.jobs.contains { $0.state.isTerminal })
@@ -142,6 +136,7 @@ struct PKDApp: App {
                 Divider()
 
                 Button("取消全部任务") { model.queue.cancelAll() }
+                    .keyboardShortcut(".", modifiers: .command)
                     .disabled(!model.isReady || !model.queue.jobs.contains(where: { $0.state.canCancel }))
             }
 
@@ -149,14 +144,11 @@ struct PKDApp: App {
                 Button("全部壁纸") { model.nav = .library(.all) }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(!model.isReady)
-                Button("可解包") { model.nav = .library(.extractable) }
+                Button("收藏") { model.nav = .library(.favorites) }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(!model.isReady)
-                Button("未解包") { model.nav = .library(.notExtracted) }
+                Button("最近使用") { model.nav = .library(.recent) }
                     .keyboardShortcut("3", modifiers: .command)
-                    .disabled(!model.isReady)
-                Button("已解包") { model.nav = .library(.extracted) }
-                    .keyboardShortcut("4", modifiers: .command)
                     .disabled(!model.isReady)
 
                 Divider()

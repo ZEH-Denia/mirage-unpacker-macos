@@ -167,14 +167,14 @@ private struct SettingsForm: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Toggle("修复渐变缺块并隐藏空白媒体控件", isOn: Binding(
+            Toggle("静态画面修复", isOn: Binding(
                 get: { model.batch.cleanStaticLayers },
                 set: { on in
                     var next = model.batch
                     next.cleanStaticLayers = on
                     model.applyExportPreferences(next)
                 }
-            )).help("仅影响静态整图，不改动原始素材。")
+            )).help("修补渐变缺块和视差露底，隐藏空白媒体控件。仅影响整图。")
             Stepper("同时导出的任务数：\(settings.maxConcurrentJobs)",
                     value: $settings.maxConcurrentJobs, in: 1...2)
                 .onChange(of: settings.maxConcurrentJobs) { _, value in model.queue.concurrency = value }

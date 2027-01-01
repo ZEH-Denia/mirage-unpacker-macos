@@ -389,6 +389,8 @@ enum StorageSafetyTests {
         checkEqual(moveItem.ownership, OutputOwnershipLevel.legacy, "旧产物等级为 legacy")
         checkEqual(moveItem.isTrashable, false, "旧产物不进入普通选择")
         checkEqual(moveItem.canReviewLegacy, true, "旧产物可逐项检查")
+        let reviewOnly = StorageCleanupSummary.headerLine(items: [moveItem], selection: [])
+        check(reviewOnly.contains("需单独确认 1 项") && !reviewOnly.contains("只读"), "逐项确认不能重复计入只读")
 
         // 普通计划/全选一律排除旧产物
         let legacyStandardPlan = StorageScanner.makePlan(items: [moveItem], roots: [extractCanonical], fs: fs)

@@ -64,7 +64,10 @@
   line-height: 1.5;
   cursor: pointer;
 }
-.pref-options input { flex: none; width: 15px; height: 15px; accent-color: var(--action-blue); cursor: pointer; }
+.pref-options input { appearance:none; flex:none; width:17px; height:17px; border-radius:50%; cursor:pointer;
+  border:1.5px solid var(--muted); background:var(--canvas); }
+.pref-options input:checked { border:5px solid var(--action-blue); background:white; }
+:root[data-theme=dark] .pref-options input:checked { border-color:#7ca3ff; background:#102443; }
 .pref-options input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .pref-disclosure {

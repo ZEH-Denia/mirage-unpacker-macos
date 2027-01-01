@@ -33,12 +33,15 @@ struct ExportPreferences: Codable, Equatable {
 struct StudioSheet: View {
     let panel: StudioPanel
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var appearance: AppearanceSettings
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         switch panel {
         case .libraries: LibraryLocationsView()
         case .rules: ExportRulesView(initial: model.batch)
         case .preview(let item):
-            PackagePreviewView(item: item, engineURL: model.queue.engineURL, cleanStaticLayers: model.batch.cleanStaticLayers, xrayComparison: { normal, layer in
+            PackagePreviewView(item: item, engineURL: model.queue.engineURL, cleanStaticLayers: model.batch.cleanStaticLayers,
+                               quality: model.batch.quality, reduceMotion: appearance.reducesMotion(system: reduceMotion), xrayComparison: { normal, layer in
                 AnyView(XRayComparisonView(normalURL: normal, xrayURL: layer))
             })
         }
@@ -60,8 +63,8 @@ private struct ExportRulesView: View {
                     Picker("质量", selection: $draft.quality) {
                         ForEach(SceneRenderQuality.allCases) { mode in Text(mode.title).tag(mode) }
                     }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("合成质量")
-                    Toggle("修复渐变缺块并隐藏空白媒体控件", isOn: $draft.cleanStaticLayers)
-                        .help("只影响静态合成。关闭可保留原图层的色块和媒体占位。")
+                    Toggle("静态画面修复", isOn: $draft.cleanStaticLayers)
+                        .help("修补渐变缺块和视差露底，隐藏空白媒体控件。仅影响整图。")
                     Text(draft.quality.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }.formStyle(.grouped)
@@ -78,6 +81,7 @@ private struct ExportRulesView: View {
 
 private struct LibraryLocationsView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var viewingGroups = false
     @State private var checking = false
     @State private var scan: LibraryCatalog.DuplicateScan?
     @State private var task: Task<Void,Never>?
@@ -93,6 +97,7 @@ private struct LibraryLocationsView: View {
             }
             Text("位置可以来自 Mirage、Steam 创意工坊、本地归档或外置硬盘。移除位置会保留原文件、收藏和历史。")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if viewingGroups, let scan { groups(scan) } else {
             List {
                 ForEach(model.librarySections) { section in
                     HStack(spacing: 12) {
@@ -111,6 +116,10 @@ private struct LibraryLocationsView: View {
                                 .foregroundStyle(section.issue == nil ? Color.secondary : Color.orange)
                         }
                         Spacer()
+                        if section.root.path == model.settings.libraryRoot.path {
+                            Button("更换…") { changePrimary() }
+                                .disabled(model.isScanning || DevelopmentEnvironment.isDevelopment)
+                        }
                         Button("浏览") { model.showLibrary(section.id) }.disabled(section.issue != nil)
                         if section.root.path != model.settings.libraryRoot.path {
                             Button("移除") {
@@ -121,6 +130,7 @@ private struct LibraryLocationsView: View {
                     }.padding(.vertical, 6).buttonStyle(.bordered)
                 }
             }.listStyle(.inset).clipShape(RoundedRectangle(cornerRadius: 10))
+            }
             HStack {
                 Menu("添加位置") {
                     Button("选择文件夹…") { selectFolders() }
@@ -139,19 +149,53 @@ private struct LibraryLocationsView: View {
                     Text("发现 \(scan.groups.count) 组内容相同的包，共 \(scan.ids.count) 项。未能读取 \(scan.unreadable) 项。")
                     Spacer()
                     if !scan.groups.isEmpty {
-                        Button("查看重复项") { model.showLibrary(duplicates: scan.ids) }
+                        Button(viewingGroups ? "返回位置" : "按组查看") { viewingGroups.toggle() }
                     }
                 }
             }
             if let error = model.libraryError { Text(error).foregroundStyle(.red) }
             HStack {
-                Text("主素材库可以在「设置 › 文件夹」中更换。").font(.caption).foregroundStyle(.secondary)
+                Text(viewingGroups ? "每组中的文件内容相同，点击文件夹图标可定位原件。" : "主素材库排在首位。").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("完成") { model.studioPanel = nil }.keyboardShortcut(.defaultAction)
             }
         }.padding(22).frame(width: 660, height: 500)
         .onDisappear { stop() }
         .onChange(of: model.thumbnailRevision) { _, _ in stop() }
+    }
+    private func groups(_ scan: LibraryCatalog.DuplicateScan) -> some View {
+        List {
+            ForEach(Array(scan.groups.enumerated()), id: \.offset) { index, ids in
+                Section("第 \(index + 1) 组 · \(ids.count) 份") {
+                    ForEach(ids, id: \.self) { id in
+                        if let item = model.libraryItem(withID: id), let url = item.pkgURL {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(item.title).font(.headline).lineLimit(2)
+                                    Text(url.path).font(.callout).foregroundStyle(.secondary)
+                                        .lineLimit(2).textSelection(.enabled).help(url.path)
+                                }
+                                Spacer()
+                                Button { model.revealInFinder(url) } label: { Image(systemName: "folder") }
+                                    .accessibilityLabel("在 Finder 中显示 \(item.title)")
+                            }
+                        }
+                    }
+                }
+            }
+        }.listStyle(.inset)
+    }
+
+    private func changePrimary() {
+        let picker = NSOpenPanel()
+        picker.canChooseDirectories = true
+        picker.canChooseFiles = false
+        picker.directoryURL = model.settings.libraryRoot
+        picker.prompt = "设为主素材库"
+        if picker.runModal() == .OK, let url = picker.url {
+            stop()
+            model.updateLibraries(model.additionalLibraries, primaryRoot: url)
+        }
     }
     private func selectFolders() {
         let picker = NSOpenPanel()
@@ -171,6 +215,7 @@ private struct LibraryLocationsView: View {
         task = nil
         scan = nil
         checking = false
+        viewingGroups = false
     }
     private func compare() {
         stop()

@@ -140,8 +140,8 @@ struct WallpaperGridView: View {
         var parts: [String] = []
         parts.append("\(model.filteredItems.count) 项")
         if !model.searchText.isEmpty { parts.append("搜索「\(model.searchText)」") }
-        if !model.selection.isEmpty { parts.append("已选 \(model.selection.count)") }
-        if hiddenSelectionCount > 0 { parts.append("其中 \(hiddenSelectionCount) 项被隐藏") }
+        if !model.selection.isEmpty { parts.append("将导出 \(model.extractableSelection.count) 张") }
+        if hiddenSelectionCount > 0 { parts.append("其中 \(hiddenSelectionCount) 项隐藏，不导出") }
         return parts.joined(separator: " · ")
     }
 
@@ -214,7 +214,8 @@ struct WallpaperGridView: View {
     // MARK: - 网格
 
     private var columns: [GridItem] {
-        [GridItem(
+        if !appearance.showThumbnails { return [GridItem(.flexible())] }
+        return [GridItem(
             .adaptive(minimum: appearance.gridMin, maximum: appearance.gridMax),
             spacing: appearance.gridSpacing
         )]
@@ -229,7 +230,8 @@ struct WallpaperGridView: View {
                         isSelected: model.selection.contains(item.id),
                         isExtracted: model.history.entry(for: item.id) != nil,
                         xrayStatus: model.xrayState(for: item.id),
-                        isFavorite: model.collections.favoriteIDs.contains(item.id)
+                        isFavorite: model.collections.favoriteIDs.contains(item.id),
+                        onPreview: { model.openPreview(item) }
                     ) {
                         handleTap(item)
                     }
@@ -302,33 +304,20 @@ struct WallpaperGridView: View {
                 systemImage: model.isScanning ? "hourglass" : "photo.on.rectangle.angled"
             )
         } description: {
-            Text(emptyDescription)
+            Text(model.libraryEmptyMessage)
         } actions: {
-            Button("重新扫描") { model.refresh() }
-                .disabled(model.isScanning)
+            if model.onlyXRay || model.exportFilter != .any || !model.searchText.isEmpty {
+                Button("清除筛选") { model.clearLibraryFilters() }
+            } else {
+                Button("重新扫描") { model.refresh() }.disabled(model.isScanning)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private var emptyDescription: String {
-        if model.isScanning { return "正在读取素材库" }
-        if model.onlyXRay { return "没有符合当前条件的 X-Ray 壁纸。" }
-        if model.searchText.isEmpty, model.filter == .favorites { return "在卡片右键菜单或详情中收藏素材，即可在这里找到。" }
-        if model.searchText.isEmpty, model.filter == .recent { return "查看或导出素材后，会在这里按访问时间显示。" }
-
-        var conditions: [String] = []
-        if !model.searchText.isEmpty { conditions.append("搜索「\(model.searchText)」") }
-        if model.filter != .all { conditions.append(model.filter.label) }
-
-        if !conditions.isEmpty {
-            return "当前条件：" + conditions.joined(separator: " · ")
-        }
-        return "没有找到壁纸，可以点「打开壁纸包…」导入。"
-    }
-
     // MARK: - 交互
 
-    /// 单击选中、⌘ 切换、⇧ 区间、双击直接解包。
+    /// 单击选中、⌘ 切换、⇧ 区间、双击打开预览。
     ///
     /// 不用 `.onTapGesture(count: 2)`：那会给单击加 250ms 延迟。
     /// 修饰键直接读 `NSEvent.modifierFlags`，因为 SwiftUI 的点击手势拿不到。
@@ -341,13 +330,12 @@ struct WallpaperGridView: View {
         // 在 keyDown 上取 clickCount 会抛 ObjC 异常，SwiftUI 吞掉后整段选中逻辑都不执行。
         let isMouseEvent = currentEvent?.type == .leftMouseDown || currentEvent?.type == .leftMouseUp
         let repeatedClick = isMouseEvent && (currentEvent?.clickCount ?? 0) > 1
-        if model.isMultiSelecting, repeatedClick { return }
+        if repeatedClick && (model.isMultiSelecting || isCommand || isShift) { return }
 
-        if repeatedClick, currentEvent?.clickCount == 2, item.isExtractable {
-            model.markVisited(item)
+        if repeatedClick, currentEvent?.clickCount == 2, item.isExtractable, !isCommand, !isShift {
             model.selection = [item.id]
             model.selectionAnchor = item.id
-            model.requestExtraction(for: [item])
+            model.openPreview(item)
             return
         }
 

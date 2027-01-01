@@ -183,6 +183,7 @@ struct WindowConfigurator: NSViewRepresentable {
 
     private func apply(to view: NSView) {
         guard let window = view.window else { return }
+        AppModel.current?.libraryWindow = window
         window.contentMinSize = minSize
 
         if let debugWidth, abs(window.frame.width - debugWidth) > 1 {

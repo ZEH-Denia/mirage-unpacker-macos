@@ -116,7 +116,11 @@ public struct StorageCleanupSummary: Sendable, Equatable {
         var line = "共 \(items.count) 项 · \(total)"
         let trashable = items.filter(\.isTrashable)
         if trashable.count != items.count {
-            line += " · 可清理 \(trashable.count) 项，\(items.count - trashable.count) 项只读"
+            let reviewCount = items.filter { !$0.isTrashable && $0.canReviewLegacy }.count
+            let readOnly = items.count - trashable.count - reviewCount
+            if !trashable.isEmpty { line += " · 可批量清理 \(trashable.count) 项" }
+            if reviewCount > 0 { line += " · 需单独确认 \(reviewCount) 项" }
+            if readOnly > 0 { line += " · 只读 \(readOnly) 项" }
         }
         let selectedIDs = trashableSelection(selection, items: items)
         if !selectedIDs.isEmpty {

@@ -113,8 +113,8 @@ final class ReferencePreferences {
         var advanced: [Row] = [
             choice("quality", "合成画质", model.batch.quality, SceneRenderQuality.allCases,
                    hint: model.batch.quality.detail, label: { $0.title }),
-            toggle("cleanStaticLayers", "修复渐变缺块并隐藏空白媒体控件", model.batch.cleanStaticLayers,
-                   hint: "仅影响静态整图，不改动原始素材。"),
+            toggle("cleanStaticLayers", "静态画面修复", model.batch.cleanStaticLayers,
+                   hint: "修补渐变缺块和视差露底，隐藏空白媒体控件。仅影响整图。"),
             Row(id: "maxConcurrentJobs", kind: "count", title: "同时导出的任务数",
                 count: settings.maxConcurrentJobs, hint: "建议保持 1，降低大型壁纸的内存占用。")
         ]

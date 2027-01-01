@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { useEffect, useState } from "react"
 import { GlassButton } from "./.reference/src/components/liquid-glass/glass-button"
 
 const accessDetails = [
@@ -8,8 +8,21 @@ const accessDetails = [
 ]
 
 function PreferenceRow({ row, firstRun, send }) {
+  // A second click can arrive before the native snapshot acknowledges the first.
+  // Keep the local selection responsive, then reconcile with the persisted value.
+  const saved = row.kind === "toggle" ? row.checked : row.kind === "count" ? row.count : row.value
+  const [pending, setPending] = useState(null)
+  const current = pending ?? saved
+  useEffect(() => {
+    if (pending == null) return
+    if (saved === pending) { setPending(null); return }
+    const timer = setTimeout(() => setPending(null), 1100)
+    return () => clearTimeout(timer)
+  }, [saved, pending])
   const set = value => {
-    if (value !== null) send(firstRun ? "firstRunSet" : "prefSet", { key: row.id, value })
+    if (value === null) return
+    setPending(value)
+    send(firstRun ? "firstRunSet" : "prefSet", { key: row.id, value })
   }
   const folder = intent => send(firstRun ? "firstRunFolder" : "prefFolder", { key: row.id, intent })
   let content
@@ -19,7 +32,7 @@ function PreferenceRow({ row, firstRun, send }) {
       content = <div className="pref-options" role="radiogroup" aria-label={row.title}>
         {row.options.map(option => <label key={option.value}>
           <input type="radio" name={row.id} value={option.value}
-            checked={row.value === option.value} onChange={() => set(option.value)}/>
+            checked={current === option.value} onChange={() => set(option.value)}/>
           <span>{option.label}</span>
         </label>)}
       </div>
@@ -30,7 +43,7 @@ function PreferenceRow({ row, firstRun, send }) {
         <div className="pref-segments" role="radiogroup" aria-label={row.title}>
           {row.options.map(option => <label key={option.value}>
             <input type="radio" name={row.id} value={option.value} disabled={row.disabled}
-              checked={row.value === option.value} onChange={() => set(option.value)}/>
+              checked={current === option.value} onChange={() => set(option.value)}/>
             <span>{option.label}</span>
           </label>)}
         </div>
@@ -39,7 +52,7 @@ function PreferenceRow({ row, firstRun, send }) {
     case "select":
       content = <label className="pref-selection">
         <span className="pref-row-title">{row.title}</span>
-        <select value={row.value} disabled={row.disabled} onChange={e => set(e.target.value)}>
+        <select value={current} disabled={row.disabled} onChange={e => set(e.target.value)}>
           {row.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
         </select>
       </label>
@@ -48,7 +61,7 @@ function PreferenceRow({ row, firstRun, send }) {
       content = <label className="pref-switch">
         <span className="pref-row-title">{row.title}</span>
         <input name={row.id} type="checkbox" role="switch" disabled={row.disabled}
-          checked={row.checked} onChange={e => set(e.target.checked)}/>
+          checked={current} onChange={e => set(e.target.checked)}/>
       </label>
       break
     case "management":
@@ -65,10 +78,10 @@ function PreferenceRow({ row, firstRun, send }) {
         <span className="pref-row-title">{row.title}</span>
         <div className="pref-stepper" aria-label={row.title} role="group">
           <GlassButton className="compact-square-control" size="sm" aria-label="减少同时任务数"
-            disabled={row.count <= 1} onClick={() => set(row.count - 1)}>−</GlassButton>
-          <span className="pref-step-value" aria-live="polite">{row.count}</span>
+            disabled={current <= 1} onClick={() => set(current - 1)}>−</GlassButton>
+          <span className="pref-step-value" aria-live="polite">{current}</span>
           <GlassButton className="compact-square-control" size="sm" aria-label="增加同时任务数"
-            disabled={row.count >= 2} onClick={() => set(row.count + 1)}>+</GlassButton>
+            disabled={current >= 2} onClick={() => set(current + 1)}>+</GlassButton>
         </div>
       </>
       break

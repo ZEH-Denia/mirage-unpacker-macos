@@ -180,6 +180,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                     model.$nav.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.$searchText.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.$sort.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
+                    model.$exportFilter.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.$onlyXRay.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.$xrayMembershipRevision.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.history.objectWillChange.eraseToAnyPublisher(),
@@ -266,7 +267,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 return
             case .gallery:
                 if action == "galleryClose" { closeGallery() }
-                else { _ = gallery?.handle(action: action, payload: payload) }
+                else { _ = gallery?.handle(action: action, payload: payload, presenter: webView?.window) }
                 return
             case .workspace:
                 break
@@ -296,12 +297,20 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 if let value = payload["value"] as? String, let sort = LibrarySort(rawValue: value) {
                     model.sort = sort
                 }
+            case "exportFilter":
+                if let value = payload["value"] as? String, let filter = AppModel.ExportFilter(rawValue: value) {
+                    model.exportFilter = filter
+                }
+            case "resetFilters":
+                model.clearLibraryFilters()
+            case "presentation":
+                appearance.showThumbnails.toggle()
             case "xray":
                 if let value = payload["value"] as? Bool { model.onlyXRay = value }
             case "refresh":
                 model.refreshCurrentContext()
             case "libraries":
-                model.studioPanel = .libraries
+                model.openLibraryManagement()
             case "showAllSources":
                 model.showLibrary()
             case "chooseExportContent":
@@ -312,6 +321,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 model.studioPanel = .rules
             case "previewPackage":
                 guard model.nav.isLibrary else { return }
+                if model.isMultiSelecting && payload["doubleClick"] as? Bool == true { return }
                 model.openPreview(payload["id"] != nil ? requestedItem(payload) : model.focusedItem)
             case "import":
                 model.chooseLocalPackages()
@@ -328,7 +338,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             case "reveal":
                 if let item = requestedItem(payload) { model.revealInFinder(item.pkgURL ?? item.folderURL) }
             case "openOutputRoot":
-                NSWorkspace.shared.open(model.settings.imageExportRoot)
+                ReferencePreferences.openImageFolder(model)
             case "density":
                 appearance.density = appearance.density == .standard ? .compact : .standard
             case "details":
@@ -340,7 +350,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             case "dismissNotice":
                 model.alertMessage = nil
             case "export", "exportItem":
-                if model.isMultiSelecting, payload["doubleClick"] as? Bool == true { return }
+                if payload["doubleClick"] as? Bool == true { return }
                 startExport(payload, singleItem: action == "exportItem")
             case "results":
                 if let item = requestedItem(payload) { model.showResults(for: item) }
@@ -467,11 +477,17 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 if !sentLibraryRows { updatedRows = libraryRows }
             }
             let route = inLibrary ? "library" : model.nav.id
+            let visible = inLibrary ? model.visibleExportSelection : []
+            let count = model.unscheduled(visible, content: model.settings.sceneImageContent.exportChoice).count
             let state = Snapshot(
                 route: route,
                 sourceSummary: model.sourceSummary, filteringSource: model.filteringSource,
                 offlineLibraries: model.offlineLibraryCount, exportContent: model.settings.sceneImageContent.exportChoice.rawValue,
-                selected: model.selection.sorted(),
+                selected: model.selection.intersection(visibleLibraryIDs).sorted(),
+                exportCount: count, alreadyQueued: visible.count - count, exportFilter: model.exportFilter.rawValue,
+                searchRevision: model.searchRevision,
+                emptyMessage: inLibrary && libraryRows.isEmpty ? model.libraryEmptyMessage : "",
+                xrayNotice: inLibrary && !libraryRows.isEmpty ? model.xrayNotice : nil,
                 multiSelecting: inLibrary && model.isMultiSelecting,
                 focused: model.focusedItem.map(itemState),
                 query: model.searchText, filter: model.filter.rawValue, sort: model.sort.rawValue,
@@ -489,7 +505,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 scanning: model.isScanning, thumbnailRevision: thumbnailRevision, busy: model.isImporting,
                 jobs: jobs.map { TaskState(id: $0.id.uuidString, title: $0.item.title,
                                            state: $0.outputSummary == nil ? stateName($0.state) : "filtered", label: $0.staticImageNote == nil ? ($0.outputSummary ?? $0.state.label) : "已合成静态图") },
-                canExport: !model.extractableSelection.isEmpty && model.pendingConfirm == nil,
+                canExport: count > 0 && model.pendingConfirm == nil,
                 pendingConfirmation: model.pendingConfirm != nil, exportReceipt: exportReceipt,
                 confirmation: model.pendingConfirm.map {
                     Confirmation(title: $0.actionTitle, message: model.exportConfirmationMessage($0),
@@ -525,6 +541,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
         private func itemState(_ item: WallpaperItem) -> Item {
             let entry = model.history.entry(for: item.id)
             return Item(id: item.id, title: item.title, kind: item.typeLabel, subtitle: model.itemSubtitle(item),
+                        sizeText: item.sizeText,
                         xray: XRayFilter.hasXRay.matches(model.xrayState(for: item.id)),
                         favorite: model.collections.favoriteIDs.contains(item.id),
                         hasResult: entry != nil, canExtract: item.isExtractable,
@@ -641,6 +658,7 @@ private struct Item: Encodable, Equatable {
     let title: String
     let kind: String
     let subtitle: String
+    let sizeText: String
     let xray: Bool
     let favorite: Bool
     let hasResult: Bool
@@ -699,6 +717,12 @@ private struct Snapshot: Encodable, Equatable {
     let offlineLibraries: Int
     let exportContent: String
     let selected: [String]
+    let exportCount: Int
+    let alreadyQueued: Int
+    let exportFilter: String
+    let searchRevision: UInt64
+    let emptyMessage: String
+    let xrayNotice: String?
     let multiSelecting: Bool
     let focused: Item?
     let query: String

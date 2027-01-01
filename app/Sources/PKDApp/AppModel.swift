@@ -22,9 +22,6 @@ final class AppModel: ObservableObject {
 
     enum LibraryFilter: String, CaseIterable, Identifiable {
         case all
-        case extractable
-        case notExtracted
-        case extracted
         case favorites
         case recent
 
@@ -32,12 +29,21 @@ final class AppModel: ObservableObject {
 
         var label: String {
             switch self {
-            case .all: return "全部"
-            case .extractable: return "可解包"
-            case .notExtracted: return "未解包"
-            case .extracted: return "已解包"
+            case .all: return "全部壁纸"
             case .favorites: return "收藏"
             case .recent: return "最近使用"
+            }
+        }
+    }
+
+    enum ExportFilter: String, CaseIterable, Identifiable {
+        case any, pending, exported
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .any: return "全部状态"
+            case .pending: return "未导出"
+            case .exported: return "已导出"
             }
         }
     }
@@ -69,6 +75,7 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var selection: Set<String> = []
+    @Published private(set) var searchRevision: UInt64 = 0
     @Published var searchText: String = "" {
         didSet {
             if oldValue != searchText { filteredItemsCache = nil }
@@ -114,6 +121,9 @@ final class AppModel: ObservableObject {
     private var preferencesFile: URL { supportBase.appendingPathComponent("export-preferences.json") }
     private var sourceIDs: [String: String] = [:]
     private var duplicateIDs: Set<String>?
+    private var batchResults: [UUID: [URL]] = [:]
+    var revealBatch: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
+    weak var libraryWindow: NSWindow?
     /// 侧栏可见性（@State 在本工具链不可用，状态一律放这里）
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     /// 日志检查器是否展开
@@ -136,6 +146,10 @@ final class AppModel: ObservableObject {
             filteredItemsCache = nil
             sortedLibraryItemsCache = nil
         }
+    }
+
+    @Published var exportFilter: ExportFilter = .any {
+        didSet { filteredItemsCache = nil }
     }
 
     @Published var onlyXRay = false {
@@ -315,6 +329,11 @@ final class AppModel: ObservableObject {
         queue.onFinished = { [weak self] job in
             self?.handleFinished(job)
         }
+        queue.onBatchFinished = { [weak self] id in
+            guard let self, let results = self.batchResults.removeValue(forKey: id),
+                  self.settings.openFinderWhenDone, !results.isEmpty else { return }
+            self.revealBatch(results)
+        }
 
         collections.objectWillChange.sink { [weak self] _ in
             guard let self else { return }
@@ -331,7 +350,7 @@ final class AppModel: ObservableObject {
                 guard let self else { return }
                 self.objectWillChange.send()
                 self.libraryCountsCache = nil
-                if self.filter == .extracted || self.filter == .notExtracted {
+                if self.exportFilter != .any {
                     self.filteredItemsCache = nil
                 }
             }
@@ -363,11 +382,9 @@ final class AppModel: ObservableObject {
         case "queue":
             nav = .queue
         case "extracted":
-            nav = .library(.extracted)
+            exportFilter = .exported
         case "notExtracted":
-            nav = .library(.notExtracted)
-        case "extractable":
-            nav = .library(.extractable)
+            exportFilter = .pending
         default:
             break
         }
@@ -382,7 +399,7 @@ final class AppModel: ObservableObject {
         if debugDefaults.bool(forKey: "pkd.debug.stress") {
             Task { [weak self] in
                 var index = 0
-                let destinations: [NavItem] = [.library(.all), .library(.extractable), .queue, .storage]
+                let destinations: [NavItem] = [.library(.all), .library(.favorites), .queue, .storage]
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 800_000_000)
                     guard let self else { return }
@@ -531,7 +548,7 @@ final class AppModel: ObservableObject {
         var candidates = filter == .recent ? items : sortedLibraryItems
         if let focus = libraryFocus { candidates = candidates.filter { sourceIDs[$0.id] == focus } }
         if let duplicateIDs { candidates = candidates.filter { duplicateIDs.contains($0.id) } }
-        if filter == .all, !onlyXRay, searchText.isEmpty {
+        if filter == .all, exportFilter == .any, !onlyXRay, searchText.isEmpty {
             filteredItemsCache = candidates
             return candidates
         }
@@ -544,11 +561,12 @@ final class AppModel: ObservableObject {
                     || (item.id.hasPrefix("local-") && item.folderURL.lastPathComponent.localizedCaseInsensitiveContains(searchText))
                 if !matches { return false }
             }
+            if exportFilter != .any {
+                let exported = history.entry(for: item.id) != nil
+                if exported != (exportFilter == .exported) { return false }
+            }
             switch filter {
             case .all: return true
-            case .extractable: return item.isExtractable
-            case .notExtracted: return history.entry(for: item.id) == nil
-            case .extracted: return history.entry(for: item.id) != nil
             case .favorites: return collections.favoriteIDs.contains(item.id)
             case .recent: return collections.visits[item.id] != nil
             }
@@ -599,16 +617,44 @@ final class AppModel: ObservableObject {
         selection.formIntersection(filteredItems.map(\.id))
     }
 
-    var extractableSelection: [WallpaperItem] {
-        if onlyXRay {
-            return filteredItems.filter { $0.isExtractable && selection.contains($0.id) }
+    var visibleExportSelection: [WallpaperItem] {
+        guard nav.isLibrary, !selection.isEmpty else { return [] }
+        return filteredItems.filter { $0.isExtractable && selection.contains($0.id) }
+    }
+
+    /// Count exactly what an export click can enqueue. Changing the content,
+    /// quality or destination creates a distinct request.
+    func unscheduled(_ items: [WallpaperItem], content: SceneImageContent) -> [WallpaperItem] {
+        guard !items.isEmpty else { return [] }
+        let root = settings.imageExportRoot.standardizedFileURL
+        var pending = Set<URL>()
+        for job in queue.jobs where !job.state.isTerminal &&
+            job.sceneImageContent == content && job.sceneQuality == batch.quality &&
+            job.cleanStaticLayers == batch.cleanStaticLayers &&
+            job.imageConflictPolicy == settings.imageConflictPolicy &&
+            job.batchRules == BatchRules() &&
+            job.imageExportDestination?.standardizedFileURL == root {
+            pending.insert(job.request.input.standardizedFileURL)
         }
-        return selectedItems.filter { $0.isExtractable }
+        guard !pending.isEmpty else { return items }
+        return items.filter { item in
+            guard let package = item.pkgURL else { return false }
+            return !pending.contains(package.standardizedFileURL)
+        }
+    }
+
+    var extractableSelection: [WallpaperItem] {
+        unscheduled(visibleExportSelection, content: settings.sceneImageContent.exportChoice)
     }
 
     var focusedItem: WallpaperItem? {
-        guard selection.count == 1, let id = selection.first else { return nil }
-        return onlyXRay ? filteredItems.first { $0.id == id } : libraryItem(withID: id)
+        guard nav.isLibrary, !selection.isEmpty else { return nil }
+        var match: WallpaperItem?
+        for item in filteredItems where selection.contains(item.id) {
+            if match != nil { return nil }
+            match = item
+        }
+        return match
     }
 
     private var libraryCounts: LibraryCounts {
@@ -654,9 +700,6 @@ final class AppModel: ObservableObject {
     func badgeCount(for item: NavItem) -> Int? {
         switch item {
         case .library(.all): return libraryCounts.total
-        case .library(.extractable): return extractableCount
-        case .library(.notExtracted): return notExtractedCount
-        case .library(.extracted): return extractedCount
         case .library(.favorites): return libraryCounts.favorites
         case .library(.recent): return libraryCounts.recent
         case .queue: return queueBadgeCount > 0 ? queueBadgeCount : nil
@@ -781,6 +824,49 @@ final class AppModel: ObservableObject {
         return "\(section.title) · \(item.sizeText)"
     }
 
+    var xrayNotice: String? {
+        guard onlyXRay else { return nil }
+        switch engineStatus {
+        case .missing, .broken: return "无法检查 X-Ray，请在设置中查看引擎状态。"
+        case .unknown, .ok:
+            if isScanning || xrayStatus.values.contains(where: XRayFilter.pending.matches) {
+                return "正在检查 X-Ray，结果会陆续显示。"
+            }
+            if xrayStatus.values.contains(where: XRayFilter.failed.matches) {
+                return "部分壁纸未能检查，刷新后可重试。"
+            }
+        }
+        return nil
+    }
+
+    var libraryEmptyMessage: String {
+        if isScanning { return "正在扫描素材库…" }
+        if onlyXRay { return xrayNotice ?? "当前范围没有含 X-Ray 的壁纸。" }
+        if !searchText.isEmpty { return "没有匹配的壁纸，请换个关键词。" }
+        if exportFilter != .any { return "没有符合此导出状态的壁纸。" }
+        if filter == .favorites { return "还没有收藏。右键点击壁纸，选择「收藏」。" }
+        if filter == .recent { return "预览或导出过的壁纸会显示在这里。" }
+        if offlineLibraryCount > 0 { return "有素材库暂时无法读取，请检查连接或更换位置。" }
+        return "打开壁纸包，或拖入包含壁纸的文件夹。"
+    }
+
+    func clearLibraryFilters() {
+        searchRevision &+= 1
+        onlyXRay = false
+        exportFilter = .any
+        searchText = ""
+    }
+
+    func openLibraryManagement() {
+        guard isReady, pendingConfirm == nil, exportGallery == nil, studioPanel == nil else { return }
+        // A user-initiated Settings action must present its sheet in the library.
+        if let window = libraryWindow {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        studioPanel = .libraries
+    }
+
     var sourceSummary: String {
         if duplicateIDs != nil { return "重复素材" }
         if let libraryFocus { return librarySections.first { $0.id == libraryFocus }?.title ?? "素材库" }
@@ -797,15 +883,14 @@ final class AppModel: ObservableObject {
         filteredItemsCache = nil
         selection.removeAll()
         selectionAnchor = nil
-        onlyXRay = false
-        searchText = ""
+        clearLibraryFilters()
         nav = .library(.all)
         studioPanel = nil
     }
 
-    func updateLibraries(_ roots: [URL]) {
+    func updateLibraries(_ roots: [URL], primaryRoot: URL? = nil) {
         guard !DevelopmentEnvironment.isDevelopment else { return }
-        let primary = settings.libraryRoot.standardizedFileURL.path
+        let primary = (primaryRoot ?? settings.libraryRoot).standardizedFileURL.path
         let next = LibraryCatalog.uniqueRoots(roots).filter { $0.path != primary }
         do {
             if needsSourceBackup {
@@ -813,6 +898,7 @@ final class AppModel: ObservableObject {
                 needsSourceBackup = false
             }
             try LibraryCatalog.save(next, to: sourcesFile)
+            if let primaryRoot { settings.libraryRoot = primaryRoot }
             additionalLibraries = next
             libraryError = nil
             refresh()
@@ -820,7 +906,8 @@ final class AppModel: ObservableObject {
     }
 
     func openPreview(_ item: WallpaperItem?) {
-        guard isReady, let item, item.isExtractable else { return }
+        guard isReady, studioPanel == nil, exportGallery == nil, pendingConfirm == nil,
+              let item, item.isExtractable else { return }
         markVisited(item)
         studioPanel = .preview(item)
     }
@@ -837,8 +924,7 @@ final class AppModel: ObservableObject {
             queue.batchRules = BatchRules()
             queue.sceneQuality = next.quality
             queue.cleanStaticLayers = next.cleanStaticLayers
-            pendingConfirm = nil
-            studioPanel = nil
+            if case .rules = studioPanel { studioPanel = nil }
         } catch { preferencesError = "无法写入导出设置，原文件已保留。" }
     }
 
@@ -1013,10 +1099,13 @@ final class AppModel: ObservableObject {
 
     /// 指定目标解包（详情页底栏用它解包当前单个，不必先改选区）
     func requestExtraction(for items: [WallpaperItem]) {
-        guard isReady else { return }
-        let targets = items.filter(\.isExtractable)
-        guard !targets.isEmpty else { return }
+        guard isReady, pendingConfirm == nil, studioPanel == nil, exportGallery == nil else { return }
         let imageContent = settings.sceneImageContent.exportChoice
+        let targets = unscheduled(items.filter(\.isExtractable), content: imageContent)
+        guard !targets.isEmpty else {
+            if !items.isEmpty { alertMessage = "所选壁纸已在队列中。" }
+            return
+        }
 
         let estimate = targets.reduce(Int64(0)) {
             $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: true)
@@ -1040,6 +1129,9 @@ final class AppModel: ObservableObject {
     func performExtraction(_ targets: [WallpaperItem], sceneImageContent: SceneImageContent? = nil) {
         guard isReady else { return }
         let root = settings.imageExportRoot
+        let content = (sceneImageContent ?? settings.sceneImageContent).exportChoice
+        let fresh = unscheduled(targets, content: content)
+        guard !fresh.isEmpty else { return }
 
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1049,10 +1141,10 @@ final class AppModel: ObservableObject {
         }
 
         let created = queue.enqueue(
-            items: targets,
+            items: fresh,
             settings: settings,
             imageExportDestination: root,
-            sceneImageContent: (sceneImageContent ?? settings.sceneImageContent).exportChoice
+            sceneImageContent: content
         )
         if created.isEmpty {
             alertMessage = "所选壁纸无法导出，请选择其他壁纸。"
@@ -1081,8 +1173,8 @@ final class AppModel: ObservableObject {
 
         let verdictText: String
         switch job.state {
-        case .succeeded: verdictText = "成功"
-        case .partial(let count): verdictText = job.staticImageNote != nil ? "已合成静态图" : "部分成功（\(count)）"
+        case .succeeded: verdictText = job.staticImageNote != nil ? "已合成静态图" : "已导出"
+        case .partial(let count): verdictText = "部分完成（\(count)）"
         case .failed(let message): verdictText = "失败：\(message)"
         default: verdictText = job.state.label
         }
@@ -1109,8 +1201,8 @@ final class AppModel: ObservableObject {
                            kind: .warning)
             }
         }
-        if settings.openFinderWhenDone {
-            NSWorkspace.shared.activateFileViewerSelecting([recordPath])
+        if settings.openFinderWhenDone && !batchResults[job.batchID, default: []].contains(recordPath) {
+            batchResults[job.batchID, default: []].append(recordPath)
         }
     }
 
@@ -1193,7 +1285,7 @@ final class AppModel: ObservableObject {
                 filteredItemsCache = nil
                 nav = .library(.all)
                 searchText = ""
-                onlyXRay = false
+                clearLibraryFilters()
                 selection = selected
                 selectionAnchor = selected.count == 1 ? selected.first : nil
                 if selected.count == 1, let item = items.first(where: { selected.contains($0.id) }) { markVisited(item) }

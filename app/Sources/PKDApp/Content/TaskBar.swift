@@ -83,8 +83,8 @@ struct TaskBar: View {
 
     private var exportButton: some View {
         let count = model.extractableSelection.count
-        let action = "导出"
-        return Button(count == 0 ? action : "\(action) · \(count) 项") {
+        let none = model.visibleExportSelection.isEmpty ? "导出" : "已入队"
+        return Button(count == 0 ? none : "导出 \(count) 张") {
             model.requestExtraction()
         }
         .pkdPillButton(prominent: true)

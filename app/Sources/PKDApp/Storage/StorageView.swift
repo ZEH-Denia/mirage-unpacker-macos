@@ -110,13 +110,7 @@ struct StorageView: View {
     }
 
     private var summaryLine: String {
-        var line = StorageCleanupSummary.headerLine(items: model.storageItems,
-                                                    selection: model.storageSelection)
-        let legacyCount = model.storageLegacyReviewItems.count
-        if legacyCount > 0 {
-            line += " · 旧记录需单独确认 \(legacyCount) 项"
-        }
-        return line
+        StorageCleanupSummary.headerLine(items: model.storageItems, selection: model.storageSelection)
     }
 
     // MARK: - 列表

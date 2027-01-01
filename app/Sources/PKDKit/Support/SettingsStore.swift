@@ -109,7 +109,7 @@ public final class SettingsStore: ObservableObject {
         convertTextures = defaults.object(forKey: Keys.convertTextures) as? Bool ?? true
         copyProjectFiles = defaults.object(forKey: Keys.copyProjectFiles) as? Bool ?? true
         flattenOutput = defaults.object(forKey: Keys.flattenOutput) as? Bool ?? false
-        openFinderWhenDone = defaults.object(forKey: Keys.openFinderWhenDone) as? Bool ?? true
+        openFinderWhenDone = defaults.object(forKey: Keys.openFinderWhenDone) as? Bool ?? false
         maxConcurrentJobs = defaults.object(forKey: Keys.maxConcurrentJobs) as? Int ?? 1
         onlySceneType = defaults.object(forKey: Keys.onlySceneType) as? Bool ?? false
         confirmBeforeStart = defaults.object(forKey: Keys.confirmBeforeStart) as? Bool ?? true

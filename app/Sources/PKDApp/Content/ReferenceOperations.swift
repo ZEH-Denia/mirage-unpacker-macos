@@ -216,9 +216,7 @@ enum ReferenceOperations {
     }
 
     private static func storageSnapshot(_ model: AppModel) -> ReferenceStorageSnapshot {
-        var summary = StorageCleanupSummary.headerLine(items: model.storageItems, selection: model.storageSelection)
-        let legacyCount = model.storageLegacyReviewItems.count
-        if legacyCount > 0 { summary += " · 旧记录需单独确认 \(legacyCount) 项" }
+        let summary = StorageCleanupSummary.headerLine(items: model.storageItems, selection: model.storageSelection)
         let sections: [ReferenceStorageSnapshot.Section] = StorageItem.Kind.allCases.compactMap { kind in
             let items = model.storageItems(of: kind)
             guard !items.isEmpty else { return nil }

@@ -11,6 +11,7 @@ struct WallpaperCard: View {
     let isExtracted: Bool
     let xrayStatus: XRayStatus
     var isFavorite = false
+    let onPreview: () -> Void
     let onTap: () -> Void
 
     @EnvironmentObject private var appearance: AppearanceSettings
@@ -20,7 +21,9 @@ struct WallpaperCard: View {
     @StateObject private var hover = HoverState()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PKD.Space.xs) {
+        Group {
+            if appearance.showThumbnails {
+                VStack(alignment: .leading, spacing: PKD.Space.xs) {
             Rectangle()
                 .fill(PKD.Palette.card)
                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
@@ -30,6 +33,17 @@ struct WallpaperCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card - 4))
 
             caption
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "photo")
+                        .foregroundStyle(isSelected ? PKD.Palette.accent : PKD.Palette.secondary)
+                    Text(item.title).font(appearance.cardTitleFont).lineLimit(2).truncationMode(.middle)
+                    Spacer()
+                    Text(metaLine).font(appearance.secondaryFont).foregroundStyle(PKD.Palette.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                }.padding(.horizontal, 8).frame(minHeight: 36)
+            }
         }
         .padding(PKD.Space.xs)
         .background(cardFill, in: RoundedRectangle(cornerRadius: PKD.Radius.card))
@@ -45,7 +59,7 @@ struct WallpaperCard: View {
         .help(item.title)
         // 键盘可达：Tab 聚焦后用空格或回车选中，与点击走同一条路径
         .focusable()
-        .onKeyPress(.space) { onTap(); return .handled }
+        .onKeyPress(.space) { onPreview(); return .handled }
         .onKeyPress(.return) { onTap(); return .handled }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityDescription)
@@ -79,11 +93,11 @@ struct WallpaperCard: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.title)
                 .font(appearance.cardTitleFont.weight(.semibold))
-                .lineLimit(appearance.density == .standard ? 2 : 1)
-                .truncationMode(.tail)
+                .lineLimit(2, reservesSpace: true)
+                .truncationMode(.middle)
 
             Text(metaLine)
-                .font(.caption)
+                .font(appearance.secondaryFont)
                 .lineLimit(1)
                 .foregroundStyle(PKD.Palette.secondary)
         }
@@ -99,16 +113,18 @@ struct WallpaperCard: View {
     private var metaLine: String {
         var parts = [item.typeLabel]
         if item.pkgSize > 0 { parts.append(item.sizeText) }
-        if !item.isExtractable { parts.append("不可解包") }
+        if !item.isExtractable { parts.append("不可导出") }
+        if isExtracted { parts.append("已导出") }
+        if case .loaded(true) = xrayStatus { parts.append("X-Ray") }
         return parts.joined(separator: " · ")
     }
 
-    /// VoiceOver 需要把状态读全：标题、类型、体积、能否解包、是否已解包、X-Ray 状态
+    /// VoiceOver 需要把状态读全：标题、类型、体积、能否解包、是否已导出、X-Ray 状态
     private var accessibilityDescription: String {
         var parts = [item.title, item.typeLabel]
         if item.pkgSize > 0 { parts.append(item.sizeText) }
-        parts.append(item.isExtractable ? "可解包" : "不可解包")
-        parts.append(isExtracted ? "已解包" : "未解包")
+        parts.append(item.isExtractable ? "可导出" : "不可导出")
+        parts.append(isExtracted ? "已导出" : "未导出")
         if isFavorite { parts.append("已收藏") }
 
         switch xrayStatus {

@@ -12,6 +12,9 @@ struct LibraryFilterBar: View {
                 sortMenu
                     .disabled(model.filter == .recent)
 
+                Picker("导出状态", selection: $model.exportFilter) {
+                    ForEach(AppModel.ExportFilter.allCases) { status in Text(status.title).tag(status) }
+                }.labelsHidden().fixedSize()
                 Toggle(isOn: $model.onlyXRay) {
                     Label("仅看 X-Ray", systemImage: model.onlyXRay ? "eye.fill" : "eye")
                         .font(.callout.weight(.medium))
@@ -28,7 +31,11 @@ struct LibraryFilterBar: View {
                 .fixedSize()
 
                 Spacer(minLength: 0)
-                densityButton
+                Button { appearance.showThumbnails.toggle() } label: {
+                    Label(appearance.showThumbnails ? "切换为列表" : "切换为网格",
+                          systemImage: appearance.showThumbnails ? "list.bullet" : "square.grid.2x2")
+                }.labelStyle(.iconOnly)
+                if appearance.showThumbnails && model.layout == .wide { densityButton }
             }
 
             if model.onlyXRay {

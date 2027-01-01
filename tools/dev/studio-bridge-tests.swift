@@ -35,13 +35,13 @@ struct StudioBridgeTests {
         let suite = "app.studio-bridge." + UUID().uuidString
         guard let defaults = UserDefaults(suiteName: suite) else { throw Assertion(detail: "isolated defaults") }
         defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(false,forKey:"pkd.openFinderWhenDone")
         let app = AppModel(defaults: defaults)
         guard app.firstRunStep == .fileAccess else { throw Assertion(detail: "fresh isolated defaults") }
         app.agreeToFileAccess()
         app.firstRunChoices.libraryRoot = a
         defer { app.queue.terminateAllChildren(); app.history.flush() }
-        let bridge = ReferenceLibraryView.Coordinator(model:app,appearance:AppearanceSettings(),
+        let appearance = AppearanceSettings(defaults: defaults)
+        let bridge = ReferenceLibraryView.Coordinator(model:app,appearance:appearance,
             accessibility:AccessibilitySettings(), indexURL:index, surface:.workspace,galleryRequest:nil)
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -72,7 +72,7 @@ struct StudioBridgeTests {
             }
         }
         func checkSettings(_ surface: ReferenceLibraryView.Surface) async throws {
-            let handler = ReferenceLibraryView.Coordinator(model:app, appearance:AppearanceSettings(),
+            let handler = ReferenceLibraryView.Coordinator(model:app, appearance:appearance,
                 accessibility:AccessibilitySettings(), indexURL:index, surface:surface, galleryRequest:nil)
             let c = WKWebViewConfiguration()
             c.websiteDataStore = .nonPersistent()
@@ -95,6 +95,60 @@ struct StudioBridgeTests {
                     && document.body.innerText.includes('只导出一张整图') && document.body.innerText.includes('导出全部散件和一张整图')
                   """) as? Bool == true
             }
+            if surface == .settings {
+                try await wait("compact preference hierarchy") {
+                    try await page.evaluateJavaScript("""
+                      document.querySelectorAll('details[data-section]').length === 2 &&
+                      !document.querySelector('details[open]') &&
+                      document.querySelector('.prefs-scroll').scrollHeight <= document.querySelector('.prefs-scroll').clientHeight + 5 &&
+                      !document.querySelector('[name="accent"], [name="motionMode"]')
+                    """) as? Bool == true
+                }
+                _ = try await page.evaluateJavaScript("""
+                  document.querySelector('details[data-section=advanced]').open=true;
+                  document.querySelector('input[name=quality][value=original]').click(); true
+                """)
+                try await wait("quality binding") { app.queue.sceneQuality == .original && app.batch.quality == .original }
+                _ = try await page.evaluateJavaScript("""
+                  document.querySelector('details[data-section=advanced]').open=false;
+                  document.querySelector('details[data-section=appearance]').open=true;
+                  document.querySelector('input[name=libraryPresentation][value=list]').click(); true
+                """)
+                try await wait("list is selected in both layers") {
+                    guard !appearance.showThumbnails else { return false }
+                    return try await page.evaluateJavaScript("document.querySelector('input[name=libraryPresentation][value=list]').checked") as? Bool == true
+                }
+                _ = try await page.evaluateJavaScript("""
+                  document.querySelector('input[name=libraryPresentation][value=grid]').click(); true
+                """)
+                try await wait("grid is selected in both layers") {
+                    guard appearance.showThumbnails else { return false }
+                    return try await page.evaluateJavaScript("document.querySelector('input[name=libraryPresentation][value=grid]').checked") as? Bool == true
+                }
+                _ = try await page.evaluateJavaScript("""
+                  document.querySelector('input[name=reduceMotion]').click(); true
+                """)
+                try await wait("motion setting") {
+                    guard appearance.reducesMotion(system:false) else { return false }
+                    return try await page.evaluateJavaScript("document.querySelector('input[name=reduceMotion]').checked") as? Bool == true
+                }
+                _ = try await page.evaluateJavaScript("""
+                  document.querySelector('input[name=reduceMotion]').click(); true
+                """)
+                try await wait("system motion always wins") {
+                    guard !appearance.reduceMotion && appearance.reducesMotion(system:true) else { return false }
+                    return try await page.evaluateJavaScript("!document.querySelector('input[name=reduceMotion]').checked") as? Bool == true
+                }
+                _ = try await page.evaluateJavaScript("""
+                  const opt = v => document.querySelector('input[name=libraryPresentation][value='+v+']');
+                  opt('list').click(); opt('grid').click(); opt('list').click(); opt('grid').click(); true
+                """)
+                try await Task.sleep(nanoseconds:250_000_000)
+                try await wait("rapid view switches preserve last intent") {
+                    guard appearance.showThumbnails else { return false }
+                    return try await page.evaluateJavaScript("document.querySelector('input[name=libraryPresentation][value=grid]').checked") as? Bool == true
+                }
+            }
             let selected = surface == .firstRun ? "both" : "complete"
             _ = try await page.evaluateJavaScript("document.querySelector('input[name=sceneImageContent][value=\(selected)]').click(); true")
             try await wait("settings changed \(surface.rawValue)") {
@@ -105,6 +159,7 @@ struct StudioBridgeTests {
         app.completeFirstRun()
         try await checkSettings(.settings)
         view.loadFileURL(index, allowingReadAccessTo:index.deletingLastPathComponent())
+        try await wait("Finder opt-in only") { !app.settings.openFinderWhenDone }
         app.settings.libraryRoot = b
         app.refresh()
         try await wait("latest library") { !app.isScanning && app.items.map(\.title) == ["B"] }
@@ -114,14 +169,33 @@ struct StudioBridgeTests {
         try await wait("rendered cards") { try await js("document.querySelectorAll('.wallpaper-card').length === 2") }
         try await click("[aria-label=\"管理素材库\"]")
         try await wait("library panel") { app.studioPanel?.id == "libraries" }
+        app.studioPanel = nil
+        _ = try await js("document.querySelector('.export-choices input:checked').focus();window.pkdSelectAll();true")
+        try await wait("select all after mode change") { app.selection.count == 2 }
+        app.selection = Set(app.items.map(\.id))
+        app.searchText = "A"
+        try await wait("visible-only selection") { app.extractableSelection.count == 1 && app.focusedItem?.title == "A" }
+        try await wait("exact count and hidden warning") { try await js("document.querySelector('.export-now')?.textContent === '导出 1 张' && document.body.innerText.includes('1 张已隐藏')") }
+        app.onlyXRay = true
+        try await wait("X-Ray excludes absent items") { app.extractableSelection.isEmpty && app.focusedItem == nil }
+        app.clearLibraryFilters()
+        try await wait("visible again") { app.extractableSelection.count == 2 }
         app.showLibrary(a.path)
         try await wait("scoped rows") { try await js("document.querySelectorAll('.wallpaper-card').length === 1 && document.querySelector('.wallpaper-card').title === 'A'") }
         try await click(".wallpaper-card")
+        try await wait("Space opens preview") {
+            try await js("document.querySelector('.wallpaper-card')?.dispatchEvent(new KeyboardEvent('keydown',{key:' ',bubbles:true}))===true")
+        }
+        try await wait("no export on Space") { app.studioPanel?.id.hasPrefix("preview-") == true && app.pendingConfirm == nil && app.queue.jobs.isEmpty }
+        app.studioPanel = nil
+        _ = try await js("document.querySelector('.wallpaper-card')?.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))===true")
+        try await wait("double click previews only") { app.studioPanel?.id.hasPrefix("preview-") == true && app.pendingConfirm == nil && app.queue.jobs.isEmpty }
+        app.studioPanel = nil
         try await click("[aria-label=\"预览包内容\"]")
         try await wait("preview") { app.studioPanel?.id.hasPrefix("preview-") == true }
         guard let preview = app.studioPanel else { throw Assertion(detail: "missing preview") }
         for panel in [StudioPanel.libraries, .rules, preview] {
-            let host = NSHostingView(rootView: StudioSheet(panel: panel).environmentObject(app))
+            let host = NSHostingView(rootView: StudioSheet(panel: panel).environmentObject(app).environmentObject(appearance))
             let size = host.fittingSize
             guard size.width > 0 && size.height > 0 && size.width.isFinite && size.height.isFinite else {
                 throw Assertion(detail: panel.id)
@@ -159,6 +233,8 @@ struct StudioBridgeTests {
         app.queue.pause()
         app.requestExtraction()
         try await wait("first mode enqueued") { app.queue.jobs.first?.sceneImageContent == .complete }
+        app.requestExtraction()
+        try await wait("repeated request cannot duplicate pending job") { app.queue.jobs.count == 1 && app.extractableSelection.isEmpty }
         try await click(".export-choices input[value=both]")
         try await wait("choice saved") {
             app.settings.sceneImageContent == .both && SettingsStore(defaults: defaults).sceneImageContent == .both
@@ -177,8 +253,40 @@ struct StudioBridgeTests {
             app.queue.jobs.last?.exportedImages?.files.count == 2 &&
             app.queue.jobs.allSatisfy { $0.exportedImages?.sceneFilename != nil }
         }
+        let previewSource = app.queue.jobs[0].item
+        let openPackage = try await PackagePreview.open(item: previewSource, engineURL: app.queue.engineURL,
+            cleanStaticLayers: app.batch.cleanStaticLayers, quality: app.batch.quality, temporaryBase: home)
+        guard let asset = openPackage.images.first(where: { $0.role == "场景整图" }),
+              let queued = app.queue.jobs[0].resultDirectory else { throw Assertion(detail:"two saved routes") }
+        let saved = try await openPackage.save(ids: [asset.id], to: home)
+        let regular = try ExportedImage.scan(directory:queued)
+        let manuallySaved = try ExportedImage.scan(directory:saved)
+        guard regular.count == 1, manuallySaved.count == 1, regular[0].width == 100, regular[0].height == 80,
+              try Data(contentsOf:regular[0].url) == Data(contentsOf:manuallySaved[0].url) else {
+            throw Assertion(detail:"same size and identical bytes on original quality")
+        }
+        checks += 1
         try await wait("frozen static cleanup") { app.queue.jobs.first?.cleanStaticLayers == false }
         try await wait("queue details") { try await js("document.querySelectorAll('.operation-job').length===2 && !document.querySelector('.operation-job')?.textContent.includes('筛除')") }
+        try await wait("static success is not retryable") { app.queue.jobs.allSatisfy { $0.state == .succeeded && !$0.canRetry } }
+        try await wait("only completed rows") {
+            try await js("document.querySelectorAll('.operation-status[data-state=succeeded]').length===2 && !Array.from(document.querySelectorAll('.operation-actions button')).some(b=>b.textContent==='重试')")
+        }
+        _ = try await js("Array.from(document.querySelectorAll('.queue-filters button')).find(b=>b.textContent==='需处理').click();true")
+        try await wait("no static false alarms") { try await js("document.querySelectorAll('.operation-job').length === 0") }
+        app.nav = .library(.all)
+        app.showLibrary()
+        app.exportFilter = .exported
+        try await wait("exported status") { app.filteredItems.count == 1 && app.filteredItems[0].title == "A" }
+        app.exportFilter = .pending
+        try await wait("pending status") { app.filteredItems.count == 1 && app.filteredItems[0].title == "B" }
+        app.clearLibraryFilters()
+        var reveals = [[URL]]()
+        app.revealBatch = { urls in reveals.append(urls) }
+        app.settings.openFinderWhenDone = true
+        app.performExtraction(app.items)
+        try await wait("one callback per user batch") { app.queue.activeCount == 0 && reveals.count == 1 && reveals.first?.count == 2 }
+        app.settings.openFinderWhenDone = false
         app.onlyXRay = true
         app.importWallpapers([pkg])
         try await wait("import clears incompatible filters") { !app.isImporting && !app.onlyXRay && app.focusedItem?.id.hasPrefix("local-") == true }

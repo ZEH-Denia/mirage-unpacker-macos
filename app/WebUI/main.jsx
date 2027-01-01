@@ -1,11 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { createRoot } from "react-dom/client"
 import { GlassButton } from "./.reference/src/components/liquid-glass/glass-button"
-import { GlassActionButton } from "./.reference/src/components/liquid-glass/glass-action-button"
 import { GlassCard } from "./.reference/src/components/liquid-glass/glass-card"
 import { GlassSearch } from "./.reference/src/components/liquid-glass/glass-search"
-import { GlassSelect } from "./.reference/src/components/liquid-glass/glass-select"
-import { GlassTabs } from "./.reference/src/components/liquid-glass/glass-tabs"
 import {
   GlassMenu, GlassMenuContent, GlassMenuItem, GlassMenuTrigger,
 } from "./.reference/src/components/liquid-glass/glass-menu"
@@ -15,6 +12,8 @@ import PreferencesWorkspace from "./PreferencesWorkspace"
 import { DetailsWorkspace, ResultsWorkspace } from "./ResultsWorkspace"
 
 const iconPaths = {
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.1M3 12h.1M3 18h.1",
+  menu: "M3 5h18M3 12h18M3 19h18",
   preview: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
   sources: "M4 4v16m5-16v16m4-14 5 14M3 7h2m3 9h2m5-5 2-.7",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -40,7 +39,7 @@ function Icon({ name }) {
 }
 
 const send = (action, payload = {}) => window.webkit?.messageHandlers.pkd?.postMessage({ action, ...payload })
-const filters = { all: "grid", extractable: "package", notExtracted: "package", extracted: "check", favorites: "star", recent: "clock" }
+const filters = { all: "grid", favorites: "star", recent: "clock" }
 const empty = { route: "library", items: [], selected: [], filters: [], sorts: [], jobs: [], filter: "all", xray: false, sidebar: true, showThumbnails: true }
 const surface = window.pkdSurface || "workspace"
 const exportChoices = [
@@ -123,6 +122,19 @@ function PreviewImage({ id }) {
     : <PreviewPlaceholder/>
 }
 
+function CardTitle({ title }) {
+  const divider = title.search(/\s[|｜]\s/)
+  if (divider < 0) return title
+  const main = title.slice(0, divider).trim()
+  const suffix = title.slice(divider + 2).trim()
+  if (!main || !suffix) return title
+  const cut = main.lastIndexOf(" - ")
+  const firstLine = cut > 0 && main.length - cut < 12
+    ? <><span className="title-prefix">{main.slice(0, cut)}</span><span className="title-suffix">{main.slice(cut)}</span></>
+    : main
+  return <><b className="card-name">{firstLine}</b><b className="card-variant">{suffix}</b></>
+}
+
 const WallpaperCard = memo(function WallpaperCard({ item, selected, multiSelecting, deferOffscreen, eager, showThumbnails, onContext }) {
   const ref = useRef(null)
   const [nearViewport, setNearViewport] = useState(null)
@@ -132,28 +144,37 @@ const WallpaperCard = memo(function WallpaperCard({ item, selected, multiSelecti
     if (deferOffscreen && ref.current) return observeCard(ref.current, setNearViewport)
   }, [deferOffscreen])
   const content = <>
-    <span className="wallpaper-preview">
-      {showGlass && (showThumbnails ? <PreviewImage id={item.id}/> : <PreviewPlaceholder/>)}
+    {showThumbnails ? <span className="wallpaper-preview">
+      {showGlass && <PreviewImage id={item.id}/>}
       {showGlass && (selected || multiSelecting) &&
         <span className={`selected-mark${selected ? "" : " is-unselected"}`}><Icon name={selected ? "check" : "circle"}/></span>}
-    </span>
+    </span> : <span className="list-mark"><Icon name={selected ? "check" : multiSelecting ? "circle" : "picture"}/></span>}
     <span className="wallpaper-label">
-      <strong>{item.title}</strong>
-      <span>{item.subtitle || item.kind}{item.xray ? " · X-Ray" : ""}</span>
+      <strong>{showThumbnails ? <CardTitle title={item.title}/> : item.title}</strong>
+      <span>{item.subtitle || item.kind}{item.xray ? " · X-Ray" : ""}{item.hasResult ? " · 已导出" : !item.canExtract ? " · 缺少壁纸包" : ""}</span>
     </span>
   </>
-  return <button ref={ref} className="wallpaper-card" title={item.title} data-glass-pointer-area="" aria-pressed={selected}
+  return <button ref={ref} className="wallpaper-card" title={item.title} aria-label={item.title + "，" + item.subtitle + (item.hasResult ? "，已导出" : "") + (item.xray ? "，含 X-Ray" : "")} data-glass-pointer-area="" aria-pressed={selected}
     onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
     onClick={event => send("select", {
       id: item.id, extend: event.metaKey || event.ctrlKey, range: event.shiftKey, fromGrid: true, clickCount: event.detail,
     })}
-    onDoubleClick={() => { if (item.canExtract) send("exportItem", { id: item.id, select: true, doubleClick: true }) }}
+    onKeyDown={event => {
+      if (event.key === " " && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault()
+        if (item.canExtract && !event.repeat) send("previewPackage", { id: item.id })
+      }
+    }}
+    onDoubleClick={event => {
+      if (!multiSelecting && !event.metaKey && !event.shiftKey && !event.ctrlKey && item.canExtract)
+        send("previewPackage", { id: item.id, doubleClick: true })
+    }}
     onContextMenu={event => {
       event.preventDefault()
       const bounds = event.currentTarget.getBoundingClientRect()
       onContext({ item, x: event.clientX || bounds.left, y: event.clientY || bounds.top })
     }}>
-    {showGlass
+    {!showThumbnails ? <span className="list-content">{content}</span> : showGlass
       ? <GlassCard as="span" className="card-surface" interactive trigger=".wallpaper-card">{content}</GlassCard>
       : <span className="card-surface rounded-[28px] border border-transparent bg-white/85 dark:border-white/45 dark:bg-[#282828]/[.62]">{content}</span>}
   </button>
@@ -162,7 +183,7 @@ const WallpaperCard = memo(function WallpaperCard({ item, selected, multiSelecti
 const WallpaperGrid = memo(function WallpaperGrid({ items, selected, multiSelecting, compact, showThumbnails, onContext }) {
   const itemsSelected = new Set(selected)
   const deferOffscreen = items.length > 48 && typeof IntersectionObserver === "function"
-  return <div data-glass-snapshot-grid="" className={`wallpaper-grid ${compact ? "is-compact" : ""}`}>
+  return <div data-glass-snapshot-grid="" className={!showThumbnails ? "wallpaper-list" : `wallpaper-grid ${compact ? "is-compact" : ""}`}>
     {items.map((item, index) => <WallpaperCard key={item.id} item={item} selected={itemsSelected.has(item.id)}
       multiSelecting={multiSelecting} deferOffscreen={deferOffscreen} eager={index < 12} showThumbnails={showThumbnails} onContext={onContext}/>)}
   </div>
@@ -190,21 +211,25 @@ function Sidebar({ state }) {
       )}
       <h2>任务</h2>
       <button className="sidebar-entry" aria-current={state.route === "queue" ? "page" : undefined} onClick={() => send("queue")}>
-        <Icon name="queue"/><span>队列</span>{state.queueCount > 0 && <small>{state.queueCount}</small>}
+        <Icon name="queue"/><span>导出队列</span>{state.queueCount > 0 && <small>{state.queueCount}</small>}
       </button>
-      <button className="sidebar-entry" aria-current={state.route === "storage" ? "page" : undefined} onClick={() => send("storage")}><Icon name="drive"/><span>存储</span></button>
+      <button className="sidebar-entry" aria-current={state.route === "storage" ? "page" : undefined} onClick={() => send("storage")}><Icon name="drive"/><span>存储管理</span></button>
     </nav>
-    <button className="sidebar-entry sidebar-settings" onClick={() => send("settings")}><Icon name="settings"/><span>设置</span></button>
+    <div className="sidebar-settings">
+      <button className="sidebar-entry" aria-label="管理素材库" onClick={() => send("libraries")}><Icon name="sources"/><span>管理素材库</span></button>
+      <button className="sidebar-entry" onClick={() => send("settings")}><Icon name="settings"/><span>设置</span></button>
+    </div>
   </aside>
 }
 
 function NavigationMenu({ state }) {
   return <div className="compact-navigation"><GlassMenu>
-    <GlassMenuTrigger className="compact-square-control" aria-label="导航"><Icon name="sidebar"/></GlassMenuTrigger>
+    <GlassMenuTrigger className="compact-square-control" aria-label="导航"><Icon name="menu"/></GlassMenuTrigger>
     <GlassMenuContent>
       {state.filters.map(({ id, label }) => <GlassMenuItem key={id} onSelect={() => send("filter", { value: id })}>{label}</GlassMenuItem>)}
       <GlassMenuItem onSelect={() => send("queue")}>队列</GlassMenuItem>
       <GlassMenuItem onSelect={() => send("storage")}>存储</GlassMenuItem>
+      <GlassMenuItem onSelect={() => send("libraries")}>管理素材库…</GlassMenuItem>
       <GlassMenuItem onSelect={() => send("settings")}>设置</GlassMenuItem>
       <GlassMenuItem onSelect={() => send("sidebar")}>显示侧栏</GlassMenuItem>
     </GlassMenuContent>
@@ -266,57 +291,57 @@ function WorkspaceDialogs({ state, item }) {
 }
 
 function ExportBar({ state }) {
-  const pending = useRef(null)
-  const [status, setStatus] = useState("")
-  const [reset, setReset] = useState(0)
-  const enabled = state.canExport ?? state.selected.length > 0
-  const jobIsActive = job => ["queued", "inspecting", "running", "cancelling"].includes(job.state)
-
+  const current = useRef(null)
+  const [requestedMode, requestMode] = useState(null)
+  const mode = requestedMode ?? state.exportContent ?? "complete"
   useEffect(() => {
-    const request = pending.current
+    if (requestedMode == null) return
+    if (requestedMode === state.exportContent) { requestMode(null); return }
+    const timer = setTimeout(() => requestMode(null), 1100)
+    return () => clearTimeout(timer)
+  }, [state.exportContent, requestedMode])
+  const [progress, setProgress] = useState("")
+  const count = state.exportCount || 0
+  const enabled = state.canExport && !state.pendingConfirmation
+  useEffect(() => {
+    const request = current.current
     if (!request) return
-    const receipt = state.exportReceipt
-    if (receipt?.requestID === request.id && receipt.outcome !== "submitted") {
-      pending.current = null
-      if (receipt.outcome === "cancelled") {
-        setStatus("")
-        setReset(value => value + 1)
+    if (!request.jobs) {
+      const receipt = state.exportReceipt
+      if (receipt?.requestID !== request.id) return
+      if (receipt.outcome !== "submitted") {
+        current.current = null
+        setProgress("")
+        return
       }
-      request.reject(new Error(receipt.outcome))
-      return
+      request.jobs = new Set(receipt.jobIDs)
     }
-    const tasks = receipt?.requestID === request.id
-      ? state.jobs.filter(job => receipt.jobIDs.includes(job.id))
-      : state.jobs.filter(job => !request.original.has(job.id))
-    if (!tasks.length) return
-    const active = tasks.find(jobIsActive)
-    if (active) {
-      setStatus(active.label)
-      return
-    }
-    pending.current = null
-    const succeeded = tasks.every(job => job.state === "completed" || job.state === "success" || job.state === "succeeded")
-    setStatus(succeeded ? "已完成" : tasks.length > 1 ? "查看队列结果" : tasks[0].label)
-    if (succeeded) request.resolve()
-    else request.reject(new Error("export finished with issues"))
+    const jobs = state.jobs.filter(job => request.jobs.has(job.id))
+    const active = jobs.find(job => ["queued","inspecting","running","cancelling"].includes(job.state))
+    if (active) { setProgress(active.label); return }
+    current.current = null
+    setProgress(jobs.length && jobs.every(job => job.state === "succeeded") ? "已完成" : jobs.length ? "查看队列" : "")
   }, [state])
 
-  function start() {
-    return new Promise((resolve, reject) => {
-      if (pending.current) return reject(new Error("export is active"))
-      const id = globalThis.crypto?.randomUUID?.() ?? String(performance.now())
-      pending.current = { id, resolve, reject, original: new Set(state.jobs.map(job => job.id)) }
-      setStatus("准备导出")
-      send("export", { requestID: id })
-    })
-  }
+  useEffect(() => {
+    if (!progress || current.current) return
+    const timer = setTimeout(() => setProgress(""), 3500)
+    return () => clearTimeout(timer)
+  }, [progress])
 
-  const selectedLabel = state.selected.length ? `已选 ${state.selected.length} 张壁纸` : "选择壁纸后即可导出"
+  function start() {
+    if (!enabled || (current.current && !current.current.jobs)) return
+    const id = globalThis.crypto?.randomUUID?.() ?? String(performance.now())
+    current.current = { id }
+    setProgress("准备导出")
+    send("export", { requestID: id })
+  }
+  const selectedLabel = state.alreadyQueued ? state.alreadyQueued + " 张已入队" : count ? "已选 " + count + " 张" : state.selected.length ? "所选壁纸暂不可导出" : "选择壁纸后即可导出"
   return <footer className="export-bar">
     <div className="export-selection">
       <Icon name="picture"/>
-      <div><strong>{state.selected.length === 1 && state.focused?.title ? state.focused.title : selectedLabel}</strong>
-        {state.selected.length === 1 && state.focused?.title && <small>{selectedLabel}</small>}</div>
+      <div><strong title={state.focused?.title}>{state.focused?.title || selectedLabel}</strong>
+        {state.focused?.title && <small>{selectedLabel}</small>}</div>
     </div>
     {state.focused?.canExtract && <GlassButton size="sm" className="compact-pill preview-trigger" aria-label="预览包内容" title="预览包内容（⌥⌘P）"
       icon={<Icon name="preview"/>} onClick={() => send("previewPackage")}>预览</GlassButton>}
@@ -324,18 +349,14 @@ function ExportBar({ state }) {
       {exportChoices.map(([value, label, description]) =>
         <label key={value} title={description}>
           <input type="radio" name="sceneImageContent" value={value} aria-label={description}
-            disabled={state.pendingConfirmation} checked={(state.exportContent || "complete") === value}
-            onChange={() => send("chooseExportContent", { value })}/>
+            disabled={state.pendingConfirmation} checked={mode === value}
+            onChange={() => {requestMode(value); send("chooseExportContent", { value })}}/>
           <span>{label}</span>
         </label>)}
     </div>
-    <GlassActionButton className="primary-action" material="tinted" size="xs" separateArrow={false}
-      onAction={start} resetKey={reset} resetAfter={2600}
-      pendingLabel={state.pendingConfirmation ? "等待确认" : status || "准备导出"}
-      successLabel="已完成" errorLabel={status || "查看队列结果"}
-      disabled={!enabled}>
-      导出
-    </GlassActionButton>
+    {progress && <button className="export-progress" onClick={() => send("queue")} aria-live="polite">{progress}</button>}
+    <button type="button" className="primary-action export-now" onClick={start} disabled={!enabled}
+      aria-keyshortcuts="Meta+Enter" title="导出当前可见的选中壁纸（⌘↩）">{count ? "导出 " + count + " 张" : state.alreadyQueued ? "已入队" : "导出"}</button>
   </footer>
 }
 
@@ -369,11 +390,18 @@ function App() {
     window.pkdThumbnails = receiveThumbnails
     window.pkdSelectAll = () => {
       const active = document.activeElement
-      if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) active.select()
+      if ((active instanceof HTMLInputElement && ["search","text","email","tel","url","password"].includes(active.type)) || active instanceof HTMLTextAreaElement) active.select()
       else send("selectAll")
     }
+    function handleSpace(event) {
+      if (event.key !== " " || event.defaultPrevented || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return
+      if (!["BODY","HTML"].includes(event.target?.tagName) || document.querySelector('[role="dialog"],[role="alertdialog"],[role="menu"]')) return
+      if (document.querySelector(".library:not([hidden]) .preview-trigger")) { event.preventDefault(); send("previewPackage") }
+    }
+    window.addEventListener("keydown", handleSpace)
     send("ready")
     return () => {
+      window.removeEventListener("keydown", handleSpace)
       delete window.pkdReceive
       delete window.pkdThumbnails
       delete window.pkdSelectAll
@@ -409,7 +437,7 @@ function App() {
     <main className="library" hidden={!isLibrary}>
       <header className="library-header">
         <div className="library-title"><h1 title={heading}>{heading}</h1><p aria-live="polite">{state.scanning ? "正在扫描…" : `${count} 项壁纸`}</p></div>
-        <GlassSearch label="搜索壁纸" placeholder="搜索壁纸" height={32} buttonGlass className="library-search"
+        <GlassSearch key={state.searchRevision} label="搜索壁纸" placeholder="搜索壁纸" height={32} buttonGlass className="library-search"
           layers={searchLayers}
           onQueryChange={value => send("search", { value })}
           onAction={item => send("select", { id: item.value })}/>
@@ -417,29 +445,33 @@ function App() {
           onClick={() => send("import")} disabled={state.busy}>打开壁纸包…</GlassButton>
       </header>
       <div className="library-toolbar">
-        <GlassTabs aria-label="壁纸类型" value={state.xray ? "xray" : "all"} size="sm"
-          options={[{ value: "all", label: "全部类型" }, { value: "xray", label: "仅 X-Ray" }]}
-          onValueChange={value => send("xray", { value: value === "xray" })}/>
-        {state.sorts.length > 0 && <GlassSelect className="sort-control" label="排序方式" value={state.sort}
-          menuWidth={188} staticPointerLight
-          options={state.sorts.map(({ id, label }) => ({ value: id, label }))}
-          onValueChange={value => { if (value) send("sort", { value }) }}/>}
-        <GlassButton size="sm" className={`!px-3${state.multiSelecting ? " primary-action" : ""}`}
-          material={state.multiSelecting ? "tinted" : "clear"} aria-pressed={!!state.multiSelecting}
-          title={state.multiSelecting ? "退出多选" : "开启多选"} onClick={() => send("toggleMultiSelect")}>
-          多选
-        </GlassButton>
+        <div className="filter-row">
+          <span className="choice-wrap"><select className="filter-choice" aria-label="导出状态" value={state.exportFilter || "any"}
+            onChange={event => send("exportFilter", { value: event.target.value })}>
+            <option value="any">全部状态</option><option value="pending">未导出</option><option value="exported">已导出</option>
+          </select></span>
+          <button className="filter-button" aria-pressed={state.xray} onClick={() => send("xray", {value:!state.xray})}>仅 X-Ray</button>
+          {state.sorts.length > 0 && state.filter !== "recent" &&
+            <span className="choice-wrap"><select className="filter-choice sort-order" aria-label="排序方式" value={state.sort}
+              onChange={event => send("sort", {value:event.target.value})}>
+              {state.sorts.map(({id,label}) => <option key={id} value={id}>{label}</option>)}
+            </select></span>}
+        </div>
         <div className="library-tools" role="group" aria-label="素材库操作">
-          <GlassButton size="sm" className="square-control" icon={<Icon name="sources"/>}
-            aria-label="管理素材库" title="管理素材库与重复检查" onClick={() => send("libraries")}/>
+          <button className="filter-button" aria-pressed={state.multiSelecting} onClick={() => send("toggleMultiSelect")}>
+            {state.multiSelecting ? "退出多选" : "多选"}
+          </button>
+          <button className="filter-button icon-button" aria-label={state.showThumbnails ? "列表视图" : "网格视图"}
+            title={state.showThumbnails ? "切换为列表" : "切换为网格"} onClick={() => send("presentation")}>
+            <Icon name={state.showThumbnails ? "list" : "grid"}/>
+          </button>
           <GlassMenu>
             <GlassMenuTrigger className="square-control !border-transparent" aria-label="更多操作">
               <Icon name="more"/>
             </GlassMenuTrigger>
             <GlassMenuContent align="end">
-              <GlassMenuItem onSelect={() => send("libraries")}>管理素材库…</GlassMenuItem>
               <GlassMenuItem onSelect={() => send("exportRules")}>合成画质…</GlassMenuItem>
-              <GlassMenuItem onSelect={() => send("density")}>{state.compactGrid ? "标准网格" : "紧凑网格"}</GlassMenuItem>
+              {state.showThumbnails && <GlassMenuItem onSelect={() => send("density")}>{state.compactGrid ? "标准网格" : "紧凑网格"}</GlassMenuItem>}
               {state.filter === "recent" && <GlassMenuItem onSelect={() => send("clearRecent")}>清除最近使用</GlassMenuItem>}
               <GlassMenuItem onSelect={() => send("openOutputRoot")}>打开保存文件夹</GlassMenuItem>
             </GlassMenuContent>
@@ -451,16 +483,22 @@ function App() {
         </div>
       </div>
       <section className="library-scroll" aria-label="壁纸列表">
+        {state.alreadyQueued > 0 && <p className="selection-notice" role="status">{state.alreadyQueued} 张已在队列中，不会重复导出。</p>}
         {(state.filteringSource || state.offlineLibraries > 0) && <div className="selection-notice">
           {state.filteringSource && <><span>{state.sourceSummary}</span><GlassButton size="sm" className="compact-pill" onClick={() => send("showAllSources")}>全部位置</GlassButton></>}
           {state.offlineLibraries > 0 && <button className="source-warning" onClick={() => send("libraries")}>{state.offlineLibraries} 个位置未载入</button>}
         </div>}
+        {state.xrayNotice && <p className="selection-notice" role="status">{state.xrayNotice}</p>}
         {state.hiddenSelection > 0 && <div className="selection-notice">
-          <span>{state.hiddenSelection} 项已选壁纸不在当前列表</span>
+          <span>{state.hiddenSelection} 张已隐藏，本次不导出</span>
           <GlassButton size="sm" className="compact-pill" onClick={() => send("clearHiddenSelection")}>清除隐藏选择</GlassButton>
         </div>}
         {state.items.length ? <WallpaperGrid key={state.thumbnailRevision} items={state.items} selected={state.selected} multiSelecting={state.multiSelecting}
-          compact={state.compactGrid} showThumbnails={state.showThumbnails} onContext={setContext}/> : <p className="empty-library">{!ready ? "正在打开素材库…" : state.query ? "没有匹配的壁纸" : "这里还没有壁纸"}</p>}
+          compact={state.compactGrid} showThumbnails={state.showThumbnails} onContext={setContext}/> : <div className="empty-library" role="status">
+            <p>{!ready ? "正在打开素材库…" : state.emptyMessage}</p>
+            {(state.query || state.xray || (state.exportFilter && state.exportFilter !== "any")) &&
+              <button className="filter-button" onClick={() => send("resetFilters")}>清除筛选</button>}
+          </div>}
       </section>
       <ExportBar state={state}/>
       {state.dropping && <div className="drop-cover">释放以导入壁纸包</div>}
