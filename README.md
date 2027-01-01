@@ -61,7 +61,7 @@ PKD 是一款从 Wallpaper Engine 场景壁纸包 `scene.pkg` 提取素材的 Ma
 
 ## 从源码构建
 
-构建需要含 Swift 6 的 Apple Command Line Tools，以及编译 [RePKG][repkg] 所需的 .NET 8 SDK。使用 DMG 安装时，应用已内置 RePKG。
+从源码构建需要含 macOS 26 SDK 和 Swift 6 的 Apple Command Line Tools 或 Xcode、.NET 8 SDK、Node.js 22 及 npm、Python 3、ripgrep（`rg`）。[RePKG][repkg] 固定在提交 `8005eb2`，脚本不会自动切换已有的源码目录。使用 DMG 安装时，应用已内置 RePKG。
 
 ```bash
 git clone https://github.com/ZEH-Denia/mirage-unpacker-macos.git
@@ -77,7 +77,7 @@ cd mirage-unpacker-macos
 <details>
 <summary>回归验证与发布流程</summary>
 
-在仓库根目录运行 `bash app/scripts/verify.sh`。加 `--with-matrix` 可追加真实场景验证，需要本机素材库与 Mirage。退出码 `3` 表示有必需项未验证，`--with-real-baseline` 可把历史真实包比对列为验收项。
+在 Python 3.10 或更新版本的虚拟环境安装 Pillow，在仓库根目录运行 `bash app/scripts/verify.sh`。加 `--with-matrix` 可追加真实场景验证，需要 NumPy、FFmpeg、本机素材库与 Mirage。首次运行会生成独立证据目录，未提供基线时只采集并报告画质未验证。将人工审阅通过的 `matrix.json` 保存在构建目录外，后续使用 `PKD_MATRIX_BASELINE=/path/to/matrix.json bash app/scripts/verify.sh --with-matrix` 检查相同素材的尺寸、平均绝对误差和误差超过 16、64 的像素占比，三项均以越低越好。退出码 `3` 表示有必需项未验证，`--with-real-baseline` 可把历史真实包比对列为验收项。
 
 - [合成测试基线与覆盖范围](docs/REPRODUCIBLE-BASELINE.md)
 - [场景静态组合验证](docs/SCENE-RENDERING-VALIDATION.md)

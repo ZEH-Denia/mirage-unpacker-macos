@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 import shutil
@@ -167,8 +168,7 @@ class ToolSourceTests(unittest.TestCase):
                                   "report": "❌ 静态场景预览失败"},
                        "reference": {"status": "skipped", "reason": "render_failed"},
                        "compare": {"status": "not_applicable"}}
-        self.assertEqual(scene_matrix_report.classify(texture_row),
-                         ("render_fallback_texture_missing", True))
+        self.assertEqual(scene_matrix_report.classify(texture_row), ("render_failed_other", False))
 
         unknown_row = json.loads(json.dumps(texture_row))
         unknown_row["extract"]["tex_without_image"]["count"] = 0
@@ -181,6 +181,9 @@ class ToolSourceTests(unittest.TestCase):
                                        "report": "❌ 静态场景预览失败：图集不存在或尺寸不匹配"},
                             "reference": {"status": "skipped", "reason": "render_failed"},
                             "compare": {"status": "not_applicable"}}
+        self.assertEqual(scene_matrix_report.classify(failed_no_output), ("render_failed_other", False))
+        failed_no_output["extract"]["tex_without_image"]["paths"] = ["materials/logo.tex"]
+        failed_no_output["render"]["report"] = "❌ 静态场景预览失败：缺少已引用纹理：materials/logo.tex"
         self.assertEqual(scene_matrix_report.classify(failed_no_output),
                          ("render_fallback_texture_missing", True))
 
@@ -191,6 +194,10 @@ class ToolSourceTests(unittest.TestCase):
                                         "report": "❌ 静态场景预览失败：图集不存在或尺寸不匹配"},
                               "reference": {"status": "skipped", "reason": "render_failed"},
                               "compare": {"status": "not_applicable"}}
+        self.assertEqual(scene_matrix_report.classify(video_texture_row), ("render_failed_other", False))
+        video_texture_row["render"]["report"] = failed_no_output["render"]["report"]
+        for field in ("tex_without_image", "video_texture_without_image"):
+            video_texture_row["extract"][field]["paths"] = ["materials/logo.tex"]
         self.assertEqual(scene_matrix_report.classify(video_texture_row),
                          ("render_fallback_video_texture", True))
 
@@ -206,6 +213,53 @@ class ToolSourceTests(unittest.TestCase):
         shape_row["compare"] = {"status": "incomparable", "comparable": False,
                                 "reason": "shape_mismatch"}
         self.assertEqual(scene_matrix_report.classify(shape_row), ("incomparable_shape", False))
+
+    def test_matrix_rejects_unrelated_texture_and_process_failures(self):
+        row = {"extract": {"status": "ok", "scene_json_present": True,
+                           "tex_without_image": {"count": 1, "paths": ["materials/other.tex"]}},
+               "render": {"ok": False, "output_present": False, "returncode": 1,
+                          "report": "❌ 静态场景预览失败：缺少已引用纹理：materials/logo.tex"}}
+        self.assertEqual(scene_matrix_report.classify(row), ("render_failed_other", False))
+        row["extract"]["tex_without_image"]["paths"] = ["materials/logo.tex"]
+        for rc, category in ((None, "render_timeout"), (-6, "render_abnormal_exit"),
+                             (134, "render_abnormal_exit")):
+            row["render"].update(returncode=rc, timed_out=rc is None)
+            self.assertEqual(scene_matrix_report.classify(row), (category, False))
+            row["extract"].update(returncode=rc, timed_out=rc is None)
+            self.assertEqual(scene_matrix_report.classify(row), ("extract_failed", False))
+            row["extract"].update(returncode=0, timed_out=False)
+
+    def test_matrix_warning_never_masks_shape_or_stale_output(self):
+        row = {"extract": {"status": "warning_nonzero_returncode", "scene_json_present": True},
+               "render": {"ok": True, "output_present": True, "returncode": 0},
+               "reference": {"status": "ok"}, "compare": {"status": "incomparable"}}
+        self.assertEqual(scene_matrix_report.classify(row), ("incomparable_shape", False))
+        row["render"]["stale_output"] = True
+        self.assertEqual(scene_matrix_report.classify(row), ("stale_render_output", False))
+        row["render"]["stale_output"] = False
+        row["compare"]["status"] = "comparable"
+        self.assertEqual(scene_matrix_report.classify(row), ("ok_extract_warning", True))
+
+    def test_matrix_quality_checks_each_scene(self):
+        old = {"scene": "test", "classification": "ok", "expected": True,
+               "pkg_sha256": "a" * 64, "reference": {"sha256": "b" * 64},
+               "compare": {"shape": [30, 40, 3], "mean_abs": 3.0, "gt16_pct": 1.0, "gt64_pct": 0.5}}
+        for key, value in (("shape", [40, 30, 3]), ("mean_abs", 3.1), ("gt16_pct", 1.2),
+                           ("gt64_pct", 0.51), ("gt64_pct", float("nan"))):
+            new = copy.deepcopy(old)
+            new["compare"][key] = value
+            scene_matrix_report._check_quality([new], {"test": old})
+            self.assertEqual(new["classification"], "quality_regression")
+        new = copy.deepcopy(old)
+        new["compare"]["mean_abs"] = 2.9
+        scene_matrix_report._check_quality([new], {"test": old})
+        self.assertTrue(new["expected"])
+        new["pkg_sha256"] = "c" * 64
+        scene_matrix_report._check_quality([new], {"test": old})
+        self.assertFalse(new["expected"])
+        rows = []
+        scene_matrix_report._check_quality(rows, {"test": old})
+        self.assertEqual(rows[0]["classification"], "quality_regression")
 
     def test_evaluate_only_requires_owner_marker_and_no_workshop(self):
         import contextlib

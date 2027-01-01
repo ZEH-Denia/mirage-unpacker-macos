@@ -15,7 +15,7 @@
     - ``--mode report``（默认）：报告型统计。跑完即 0；但只要出现**未预期**状态
       （输出缺失、参考失败、尺寸不符、未知解包失败等）返回 4，不给“全绿”。
     - ``--mode accept``：验收型。除 ``--allow-class`` 显式允许的预期受限分类外，任何
-      非 comparable 行都返回 1。
+      非 comparable 行都返回 1。提供 --quality-baseline 后还检查逐场景误差是否退化。
 * 默认保留参考 PNG 与 sidecar 便于取证；``--prune-references`` 才删除本次生成的参考 PNG
   （保留哈希与 sidecar），并在 summary 中记录保留策略。
 * 输出目录安全：拒绝根目录/家目录/仓库源码树/非空混入；``--reuse`` 需本工具归属标记。
@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -132,8 +133,8 @@ def extraction_facts(directory: Path) -> Dict[str, object]:
         "suffix_counts": dict(sorted(counts.items())),
         "tex_count": counts.get(".tex", 0),
         "image_count": sum(counts.get(suffix, 0) for suffix in IMAGE_SUFFIXES),
-        "tex_without_image": {"count": len(tex_without_image), "sample": tex_without_image[:25]},
-        "video_texture_without_image": {"count": len(video_texture), "sample": video_texture[:25]},
+        "tex_without_image": {"count": len(tex_without_image), "sample": tex_without_image[:25], "paths": tex_without_image},
+        "video_texture_without_image": {"count": len(video_texture), "sample": video_texture[:25], "paths": video_texture},
     }
 
 
@@ -155,7 +156,9 @@ def extract(package: Path, target: Path, *, reuse: bool, log_path: Path,
                     "recorded_package_sha256": recorded.get("package_sha256"),
                     "expected_package_sha256": pkg_sha256,
                     "returncode": None, "timed_out": False, **base}
-        return {"status": "reused", "returncode": None, "timed_out": False,
+        if recorded.get("timed_out") or recorded.get("repkg_returncode", 0) not in (0, 1):
+            return {"status": "failed", "reason": "原解包异常中止，无法复用", **base}
+        return {"status": "reused", "returncode": recorded.get("repkg_returncode"), "timed_out": False,
                 "provenance_verified": True, **base}
     target.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
@@ -181,11 +184,11 @@ def extract(package: Path, target: Path, *, reuse: bool, log_path: Path,
             "package_bytes": package.stat().st_size,
             "extracted_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "tool": "scene_matrix_report.py",
-            "repkg_returncode": returncode,
+            "repkg_returncode": returncode, "timed_out": timed_out,
         }, ensure_ascii=False, indent=1))
-    if not scene_present:
+    if not scene_present or timed_out or returncode not in (0, 1):
         status = "failed"
-    elif returncode != 0 or timed_out:
+    elif returncode != 0:
         status = "warning_nonzero_returncode"
     else:
         status = "ok"
@@ -350,24 +353,34 @@ def classify(row: Dict[str, object]) -> Tuple[str, bool]:
 
     if extraction.get("status") in ("reuse_provenance_missing", "reuse_input_mismatch"):
         return "reuse_input_unverified", False
-    if extraction.get("status") == "failed" or not extraction.get("scene_json_present"):
+    if row.get("scene_error"):
+        return "scene_error", False
+    if (extraction.get("status") == "failed" or not extraction.get("scene_json_present")
+            or extraction.get("timed_out") or extraction.get("returncode") not in (None, 0, 1)):
         return "extract_failed", False
-    if extraction.get("status") == "warning_nonzero_returncode" and rendering.get("ok") \
-            and (reference.get("status") in ("ok", "skipped")):
-        return "ok_extract_warning", True
+    if rendering.get("timed_out"):
+        return "render_timeout", False
+    code = rendering.get("returncode")
+    if code not in (0, 1, None):
+        return "render_abnormal_exit", False
     if rendering.get("stale_output"):
         return "stale_render_output", False
-    if not rendering.get("output_present") and rendering.get("returncode") == 0:
-        # 命令成功却没有输出：这是真正的未预期状态，不是已知受限。
+    if not rendering.get("output_present") and code == 0:
         return "missing_render_output", False
     if not rendering.get("ok"):
-        tex_missing = (extraction.get("tex_without_image") or {}).get("count", 0)
-        video_texture = (extraction.get("video_texture_without_image") or {}).get("count", 0)
+        # 只有渲染器明确点名且解包目录确实缺图的纹理才有资格回退。
+        prefix = "❌ 静态场景预览失败：缺少已引用纹理："
         report = str(rendering.get("report") or "")
-        if video_texture:
-            return "render_fallback_video_texture", True
-        if tex_missing:
-            return "render_fallback_texture_missing", True
+        if code == 1 and not rendering.get("output_present") and report.startswith(prefix):
+            path = report[len(prefix):]
+            missing = extraction.get("tex_without_image") or {}
+            video = extraction.get("video_texture_without_image") or {}
+            if path.startswith("materials/") and path.lower().endswith(".tex") and path in missing.get("paths", []):
+                if path in video.get("paths", []):
+                    return "render_fallback_video_texture", True
+                return "render_fallback_texture_missing", True
+        return "render_failed_other", False
+    if code not in (0, None) or not rendering.get("output_present"):
         return "render_failed_other", False
     if reference.get("status") == "error":
         return "reference_failed", False
@@ -377,9 +390,64 @@ def classify(row: Dict[str, object]) -> Tuple[str, bool]:
         return "incomparable_shape", False
     if comparison.get("status") != "comparable":
         return "compare_unavailable", False
-    if (reference.get("parity_adjusted")):
+    if extraction.get("status") == "warning_nonzero_returncode" or extraction.get("returncode") == 1:
+        return "ok_extract_warning", True
+    if reference.get("parity_adjusted"):
         return "ok_parity_adjusted", True
     return "ok", True
+
+
+def _load_baseline(path: str) -> Dict[str, dict]:
+    """仅接收用户选定的旧矩阵，不自动更新或从本次输出生成阈值。"""
+    rows = json.loads(Path(path).read_text())
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("画质基线必须为非空 matrix.json 数组")
+    baseline = {}
+    for row in rows:
+        scene = row.get("scene") if isinstance(row, dict) else None
+        if not isinstance(scene, str) or not scene or scene in baseline or not row.get("pkg_sha256"):
+            raise ValueError(f"画质基线场景无效、重复或缺少包摘要：{scene}")
+        baseline[scene] = row
+    return baseline
+
+
+def _check_quality(rows: List[dict], baseline: Dict[str, dict]) -> None:
+    """逐场景比对旧矩阵。先确保包、参考图和尺寸一致，再约束三种越低越好的绝对误差。"""
+    if not baseline:
+        return
+    present = {row["scene"] for row in rows}
+    for row in rows:
+        if not row.get("expected"):
+            continue  # 保留原有异常及诊断。
+        previous = baseline.get(row["scene"])
+        reason = None
+        if not previous or previous.get("pkg_sha256") != row.get("pkg_sha256"):
+            reason = "新增场景或素材包已变更，需复核基线"
+        elif row["classification"] not in NORMAL_CATEGORIES:
+            if (row["classification"] != previous.get("classification")
+                    or row["render"].get("report") != previous.get("render", {}).get("report")):
+                reason = "新增或变更的渲染回退"
+        else:
+            old, new = previous.get("compare") or {}, row.get("compare") or {}
+            reference = (previous.get("reference") or {}).get("sha256")
+            if not reference or reference != (row.get("reference") or {}).get("sha256"):
+                reason = "参考帧不同或缺少摘要"
+            elif not old.get("shape") or old["shape"] != new.get("shape"):
+                reason = "基线尺寸不符"
+            else:
+                for metric in ("mean_abs", "gt16_pct", "gt64_pct"):
+                    a, b = old.get(metric), new.get(metric)
+                    if not all(type(x) in (float, int) and math.isfinite(x) and x >= 0 for x in (a, b)):
+                        reason = f"{metric} 缺少有效误差记录"
+                        break
+                    if b > a:
+                        reason = f"{metric} 从 {a} 增至 {b}"
+                        break
+        if reason:
+            row.update(classification="quality_regression", expected=False, quality_error=reason)
+    for scene in sorted(baseline.keys() - present):
+        rows.append({"scene": scene, "classification": "quality_regression",
+                     "expected": False, "quality_error": "基线场景未参与本轮验证"})
 
 
 def _summary(rows: List[Dict[str, object]]) -> Dict[str, object]:
@@ -439,9 +507,12 @@ def _matrix_markdown(rows: List[Dict[str, object]], summary: Dict[str, object],
         "ok": "渲染成功且与引擎参考同尺寸可比",
         "ok_parity_adjusted": "渲染成功；引擎要求偶数视图，参考多渲 1 列/行后裁掉，未缩放",
         "ok_extract_warning": "渲染/参考正常，但 RePKG 返回码非 0（已记录真实日志）",
-        "render_fallback_texture_missing": "预期受限：包内纹理没有转换出图片（RePKG 日志有明确原因），渲染按回退失败",
+        "render_fallback_texture_missing": "预期受限：渲染器点名的纹理没有转换出图片，渲染按回退失败",
         "render_fallback_video_texture": "预期受限：纹理是视频纹理（.tex 旁有同名视频、没有图片），静态预览无法绘制",
-        "extract_failed": "解包失败（无 scene.json）",
+        "extract_failed": "解包失败、超时或异常中止",
+        "render_timeout": "渲染超时",
+        "render_abnormal_exit": "渲染异常退出",
+        "quality_regression": "画质退化或基线不可比，需人工复核",
         "missing_render_output": "渲染命令成功但没有输出文件",
         "stale_render_output": "渲染命令返回 0，但输出文件未被本次运行更新（疑似旧产物）",
         "reuse_input_unverified": "复用解包目录但缺少输入来源记录 / 与当前包哈希不一致（拒绝混用）",
@@ -479,6 +550,7 @@ def _matrix_markdown(rows: List[Dict[str, object]], summary: Dict[str, object],
         else:
             compare_state = comparison.get("reason") or comparison.get("status", "-")
             metric = "-"
+        compare_state = row.get("quality_error", compare_state)
         lines.append(
             f"| {row.get('scene')} | {canvas.get('width', '-')}x{canvas.get('height', '-')} | "
             f"{extract_state} | {render_state} | {ref_state} | {compare_state} | {metric} | "
@@ -507,6 +579,7 @@ def _evaluate_existing(out: Path, args) -> int:
         return EXIT_USAGE
     for row in rows:
         row["classification"], row["expected"] = classify(row)
+    _check_quality(rows, getattr(args, "baseline", {}))
     summary = _summary(rows)
     meta_path = out / "run-meta.json"
     try:
@@ -545,10 +618,20 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--disk-budget-gb", type=float, default=3.0,
                         help="运行前要求的最小可用空间（GB，默认 3，含约 2.4 GB 解包/参考/日志）")
     parser.add_argument("--allow-class", action="append", default=[],
+                        choices=("render_fallback_texture_missing", "render_fallback_video_texture"),
                         help="accept 模式允许的预期受限分类（可重复）")
     parser.add_argument("--evaluate-only", action="store_true",
                         help="不重跑，只读取既有 matrix.json 重新分类并按模式返回退出码")
+    parser.add_argument("--quality-baseline", help="已审阅的历史 matrix.json；逐场景核对尺寸和三项误差")
     args = parser.parse_args(argv)
+    try:
+        args.baseline = _load_baseline(args.quality_baseline) if args.quality_baseline else {}
+    except (OSError, ValueError) as error:
+        print(f"画质基线读取失败：{error}", file=sys.stderr)
+        return EXIT_USAGE
+    if args.quality_baseline and Path(args.quality_baseline).resolve() == (Path(args.out) / "matrix.json").resolve():
+        print("基线和本轮输出不可使用同一份文件", file=sys.stderr)
+        return EXIT_USAGE
 
     if args.evaluate_only:
         # 只读既有 matrix.json 的离线复核：不依赖工坊目录、待测二进制或 repkg。
@@ -642,9 +725,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     (out / "bin").mkdir(exist_ok=True)
     # 固定待测二进制：把当前构建复制到证据目录后只用副本渲染，避免并发就地重建导致
     # “同一次矩阵用不同二进制”或 exec 被 SIGKILL；原始路径与哈希仍完整记录。
-    selftest_bin = out / "bin" / "pkd-selftest"
+    selftest_bin = out / "bin" / ("pkd-selftest-" + sha256(SELFTEST))
     if not selftest_bin.is_file():
         shutil.copy2(SELFTEST, selftest_bin)
+    if sha256(selftest_bin) != sha256(SELFTEST):
+        print("矩阵渲染二进制与当前构建不符", file=sys.stderr)
+        return EXIT_RESOURCE
     os.chmod(selftest_bin, 0o755)
     meta["tools"]["pkd_selftest"] = {
         "source_path": str(SELFTEST),
@@ -678,7 +764,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                log_path=out / "logs" / f"{scene}-repkg.log",
                                pkg_sha256=row["pkg_sha256"])
         row["extract"] = extract_info
-        if extract_info["status"] == "failed":
+        if extract_info["status"] not in ("ok", "reused", "warning_nonzero_returncode"):
             row["viewport"] = viewport
             row["classification"], row["expected"] = classify(row)
             rows.append(row)
@@ -774,6 +860,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             after = _identity(path)
             meta["tools"][name]["identity_after"] = after
             meta["tools"][name]["sha256_after"] = after["sha256"]
+    _check_quality(rows, args.baseline)
     summary = _summary(rows)
 
     (out / "matrix.json").write_text(json.dumps(rows, ensure_ascii=False, indent=1))
@@ -831,6 +918,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return EXIT_ACCEPT_FAILED
         if summary["comparable"] == 0:
             print("验收失败：没有任何可比对场景", file=sys.stderr)
+            return EXIT_ACCEPT_FAILED
+        if pinned_changed or other_changed:
             return EXIT_ACCEPT_FAILED
         return EXIT_OK
     return EXIT_UNEXPECTED if summary["unexpected_count"] else EXIT_OK

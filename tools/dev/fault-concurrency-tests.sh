@@ -7,10 +7,16 @@ BIN="$OUT/fault-concurrency-tests"
 FAKE="$OUT/engine-fastinfo-slowextract"
 mkdir -p "$OUT" || exit 2
 printf 'repo=%s\nout=%s\n' "$REPO" "$OUT" > "$OUT/env.txt"
-[ -f "$REPO/app/.build/debug/libPKDKit.a" ] || { echo "❌ 先 swift build --disable-sandbox" >&2; exit 2; }
+DEBUG_DIR="$REPO/app/.build/debug"
+KIT_LINK=("$DEBUG_DIR/libPKDKit.a")
+if [ ! -f "${KIT_LINK[0]}" ]; then
+  # 旧版 SwiftPM 将自动库保留为模块和目标文件。
+  KIT_LINK=("$DEBUG_DIR/PKDKit.build/"*.swift.o)
+fi
+[ -f "${KIT_LINK[0]}" ] || { echo "❌ 先 swift build --disable-sandbox" >&2; exit 2; }
 printf '%s\n' '#!/bin/bash' 'if [ "$1" = "extract" ]; then exec sleep 30; fi' 'echo start' 'echo Done' 'exit 0' > "$FAKE"
 chmod +x "$FAKE"
-if ! swiftc -parse-as-library -I "$REPO/app/.build/debug" -L "$REPO/app/.build/debug" -lPKDKit \
+if ! swiftc -parse-as-library -I "$DEBUG_DIR" -I "$DEBUG_DIR/Modules" "${KIT_LINK[@]}" \
     "$REPO/tools/dev/fault-concurrency-tests.swift" -o "$BIN" > "$OUT/compile.log" 2>&1; then
   echo "❌ concurrency 测试编译失败（见 $OUT/compile.log）" >&2
   tail -20 "$OUT/compile.log" >&2

@@ -78,10 +78,11 @@ run_stage() {
   return 0
 }
 
-echo "==> 1 编译（native arm64，--disable-sandbox）"
+ARCH="$(uname -m)"
+echo "==> 1 编译（$ARCH，--disable-sandbox）"
 cd "$ROOT" || exit 1
-if /usr/bin/arch -arm64 /usr/bin/swift build --disable-sandbox >"$LOG_DIR/build.log" 2>&1; then
-  pass "swift build（arm64 debug）"
+if /usr/bin/swift build --disable-sandbox -j "${PKD_BUILD_JOBS:-3}" >"$LOG_DIR/build.log" 2>&1; then
+  pass "swift build（$ARCH debug）"
 else
   fail "swift build（见 $LOG_DIR/build.log）"
   tail -10 "$LOG_DIR/build.log" | sed 's/^/     /'
@@ -90,6 +91,7 @@ fi
 
 echo "==> 2 单元测试"
 run_stage "首次设置与升级兼容" 11 "$LOG_DIR/first-run-settings.log" "$SELFTEST" --first-run-settings
+run_stage "素材库身份与历史" "" "$LOG_DIR/library-identity.log" "$SELFTEST" --library-identity
 UNIT_LOG="$LOG_DIR/unit.log"
 if "$SELFTEST" >"$UNIT_LOG" 2>&1; then
   count=$(assertion_count "$UNIT_LOG")
@@ -190,7 +192,7 @@ else
     "更新恢复状态机|25|fault-update-recovery-tests.sh" \
     "进程 supervisor|12|fault-supervisor-tests.sh" \
     "临时目录回收|14|fault-temp-cleanup-tests.sh" \
-    "JobQueue 临时租约|10|fault-jobqueue-temp-tests.sh" \
+    "JobQueue 临时租约|19|fault-jobqueue-temp-tests.sh" \
     "并发生命周期|11|fault-concurrency-tests.sh"; do
     IFS='|' read -r label expected script <<<"$spec"
     if [ ! -f "$REPO/tools/dev/$script" ]; then
@@ -225,8 +227,8 @@ if command -v python3 >/dev/null 2>&1; then
   SAFETY_LOG="$LOG_DIR/evidence-tool-safety.log"
   if python3 "$REPO/tools/testdata/test_evidence_tool_safety.py" >"$SAFETY_LOG" 2>&1; then
     RAN=$(grep -oE 'Ran [0-9]+ tests?' "$SAFETY_LOG" | grep -oE '[0-9]+' | tail -1)
-    if [ "$RAN" != "29" ]; then
-      fail "证据工具安全策略（测试数与约定不一致：实际 ${RAN:-缺少计数}，约定 29，见 ${SAFETY_LOG}）"
+    if [ "$RAN" != "32" ]; then
+      fail "证据工具安全策略（测试数与约定不一致：实际 ${RAN:-缺少计数}，约定 32，见 ${SAFETY_LOG}）"
     else
       pass "证据工具安全策略（${RAN} 项测试）"
     fi
@@ -239,14 +241,25 @@ else
 fi
 
 if [ "$WITH_MATRIX" -eq 1 ]; then
-  echo "==> 附加 真实场景矩阵（accept；显式允许两个已证实受限类）"
+  echo "==> 附加 真实场景矩阵（有基线时核对逐场景画质）"
   WORKSHOP="$HOME/Library/Application Support/Mirage/Workshop/content/431960"
   if [ -d "$WORKSHOP" ]; then
-    run_stage "真实场景矩阵（accept）" "" "$LOG_DIR/matrix.log" \
-      python3 "$REPO/tools/testdata/scene_matrix_report.py" \
-        --workshop "$WORKSHOP" --out "$ROOT/.build/matrix-accept" --mode accept \
+    if MATRIX_DIR="$(mktemp -d "$ROOT/.build/matrix-accept.XXXXXX")"; then
+      echo "矩阵证据：$MATRIX_DIR"
+      if [ -n "${PKD_MATRIX_BASELINE:-}" ]; then
+        MATRIX_ARGS=(--mode accept --quality-baseline "$PKD_MATRIX_BASELINE")
+      else
+        MATRIX_ARGS=(--mode report)
+        unverified "真实场景画质退化比对缺少 PKD_MATRIX_BASELINE；本次只采集矩阵并检查异常"
+      fi
+      run_stage "真实场景矩阵" "" "$LOG_DIR/matrix.log" \
+        python3 "$REPO/tools/testdata/scene_matrix_report.py" \
+        --workshop "$WORKSHOP" --out "$MATRIX_DIR" "${MATRIX_ARGS[@]}" \
         --allow-class render_fallback_texture_missing \
         --allow-class render_fallback_video_texture
+    else
+      fail "无法创建独立矩阵证据目录"
+    fi
   else
     unverified "真实场景矩阵（本机无工坊目录）"
   fi
