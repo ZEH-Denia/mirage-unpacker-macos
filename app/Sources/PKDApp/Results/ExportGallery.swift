@@ -12,11 +12,9 @@ struct ExportGalleryRequest: Identifiable {
 private final class GalleryModel: ObservableObject {
     @Published var images: [ExportedImage] = []
     @Published var selection: URL?
-    @Published var preview: NSImage?
     @Published var isLoading = true
-    @Published var isDecoding = false
     @Published var error: String?
-    @Published var zoom: Double = 1
+
     var selected: ExportedImage? { images.first { $0.id == selection } }
 
     func load(_ directory: URL) async {
@@ -31,141 +29,139 @@ private final class GalleryModel: ObservableObject {
         isLoading = false
     }
 
-    func decode() async {
-        preview = nil
-        zoom = 1
-        guard let url = selection else { return }
-        isDecoding = true
-        let task = Task.detached(priority: .userInitiated) { ThumbnailLoader.thumbnail(for: url, maxPixel: 2560) }
-        let image = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        guard !Task.isCancelled, selection == url else { return }
-        preview = image.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
-        isDecoding = false
-    }
-
-    func step(_ offset: Int) {
-        guard let index = images.firstIndex(where: { $0.id == selection }), images.indices.contains(index + offset) else { return }
-        selection = images[index + offset].id
+    func step(_ offset: Int) -> (() -> Void)? {
+        guard let index = images.firstIndex(where: { $0.id == selection }),
+              images.indices.contains(index + offset) else { return nil }
+        let id = images[index + offset].id
+        return { self.selection = id }
     }
 }
 
+/// A results sheet keeps the same zoom semantics as the main window. A single
+/// result has no list, bottom bar or separate window for inspecting pixels.
 struct ExportGallery: View {
     let request: ExportGalleryRequest
     let onClose: () -> Void
     @StateObject private var gallery = GalleryModel()
-    @State private var pixelImage: ExportedImage?
+    @StateObject private var zoom = NativeImageZoom()
+    @Environment(\.colorScheme) private var scheme
+    @State private var width: CGFloat = 900
+    @State private var showingList = true
+    @State private var showingInfo = false
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: PKD.Space.s) {
-                Button(action: onClose) { Image(systemName: "xmark") }
-                    .help("关闭结果预览")
-                    .accessibilityLabel("关闭结果预览")
-                    .keyboardShortcut(.cancelAction)
-                Text(request.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if gallery.images.count > 1 {
-                    Text("\(gallery.images.count) 张图片")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(PKD.Palette.secondary)
-                }
-                Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([gallery.selection ?? request.directory]) }
-            }
-            .pkdPillButton()
-            .controlSize(.small)
-            .padding(PKD.Space.s)
-            .pkdWorkspacePanel()
-            .padding(PKD.Space.m)
-
+            header
+            Divider()
             if gallery.isLoading {
                 ProgressView("正在读取导出图片…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if gallery.images.isEmpty {
-                ContentUnavailableView("没有可预览的图片", systemImage: "photo", description: Text(gallery.error ?? "文件可能已移动、删除或未成功导出。"))
+                ContentUnavailableView("没有可预览的图片", systemImage: "photo",
+                                       description: Text(gallery.error ?? "文件可能已移动、删除或未成功导出。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: PKD.Space.s) {
-                    if gallery.images.count > 1 {
-                        List(selection: $gallery.selection) {
-                            ForEach(gallery.images) { image in
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(image.url.lastPathComponent).lineLimit(2).truncationMode(.middle).help(image.url.lastPathComponent)
-                                    Text(image.role).font(.callout).foregroundStyle(PKD.Palette.secondary)
-                                }.tag(image.id).padding(.vertical, 3)
-                            }
-                        }
-                        .listStyle(.inset)
-                        .scrollContentBackground(.hidden)
-                        .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
-                        .pkdWorkspacePanel()
-                        .frame(width: 210)
+                HStack(spacing: 0) {
+                    if gallery.images.count > 1, showingList {
+                        fileList
+                        Divider()
                     }
-                    VStack(spacing: PKD.Space.xs) {
-                        preview
-                            .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card))
-
-                        if let selected = gallery.selected {
-                            Text(selected.detail).font(.callout.monospacedDigit()).foregroundStyle(PKD.Palette.secondary)
-                            if selected.isScenePreview {
-                                Text("整图为静态画面，部分动态效果已省略。")
-                                    .font(.caption).foregroundStyle(PKD.Palette.secondary)
-                            }
-                        }
-                        HStack {
-                            if gallery.images.count > 1 {
-                                Button { gallery.step(-1) } label: { Image(systemName: "chevron.left") }
-                                    .accessibilityLabel("上一张").keyboardShortcut(.leftArrow, modifiers: [])
-                                    .disabled(gallery.selection == gallery.images.first?.id)
-                                Button { gallery.step(1) } label: { Image(systemName: "chevron.right") }
-                                    .accessibilityLabel("下一张").keyboardShortcut(.rightArrow, modifiers: [])
-                                    .disabled(gallery.selection == gallery.images.last?.id)
-                            }
-                            Spacer()
-                            Text("预览缩放").font(.callout)
-                            Slider(value: $gallery.zoom, in: 0.5...3).frame(width: 110)
-                                .accessibilityLabel("预览缩放")
-                                .accessibilityValue(gallery.zoom == 1 ? "适应窗口" : String(format: "适应窗口的 %.2f 倍", gallery.zoom))
-                            Button("适应窗口") { gallery.zoom = 1 }
-                            Button("原图 1:1") { pixelImage = gallery.selected }
-                                .disabled(gallery.selected == nil)
-                                .help("直接读取原文件，按屏幕像素查看")
-                        }
-                        .pkdPillButton()
-                        .controlSize(.small)
-                    }
-                    .padding(PKD.Space.s)
-                    .pkdWorkspacePanel()
+                    NativeImageCanvas(zoom: zoom, title: gallery.selection?.lastPathComponent ?? request.title,
+                                      previous: gallery.step(-1), next: gallery.step(1))
                 }
-                .padding([.horizontal, .bottom], PKD.Space.m)
             }
         }
-        .frame(minWidth: 720, idealWidth: 900, minHeight: 480, idealHeight: 620)
-        .background { PKDCanvas().ignoresSafeArea() }
-        .sheet(item: $pixelImage) { selected in
-            GalleryPixelView(file: selected.url, directory: request.directory) { pixelImage = nil }
-                .frame(idealWidth: 840, idealHeight: 550)
-        }
+        .frame(minWidth: 560, idealWidth: 960, minHeight: 380, idealHeight: 620)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .onKeyPress(.space) { onClose(); return .handled }
         .task(id: request.id) { await gallery.load(request.directory) }
-        .task(id: gallery.selection) { await gallery.decode() }
+        .task(id: gallery.selection) {
+            if let url = gallery.selection {
+                await zoom.load(url, in: request.directory)
+            } else {
+                zoom.reset()
+            }
+        }
+        .onDisappear { zoom.reset() }
     }
 
-    private var preview: some View {
-        GeometryReader { geometry in
-            if let image = gallery.preview {
-                let ratio = min(geometry.size.width / image.size.width, geometry.size.height / image.size.height)
-                ScrollView([.horizontal, .vertical]) {
-                    Image(nsImage: image).resizable().interpolation(.high)
-                        .frame(width: image.size.width * ratio * gallery.zoom, height: image.size.height * ratio * gallery.zoom)
-                        .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
-                        .accessibilityLabel(gallery.selected?.url.lastPathComponent ?? "导出图片")
+    private var header: some View {
+        HStack(spacing: 10) {
+            Button(action: onClose) { Label("关闭结果预览", systemImage: "xmark") }
+                .labelStyle(.iconOnly)
+                .help("关闭结果预览（Esc 或空格）")
+                .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("results.close")
+            if gallery.images.count > 1 {
+                Button { showingList.toggle() } label: {
+                    Label(showingList ? "隐藏文件列表" : "显示文件列表", systemImage: "sidebar.left")
                 }
-            } else if gallery.isDecoding {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                Text("无法预览此文件").foregroundStyle(PKD.Palette.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                .labelStyle(.iconOnly)
+                .help(showingList ? "隐藏文件列表" : "显示文件列表")
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(gallery.images.count > 1 ? gallery.selection?.lastPathComponent ?? request.title : request.title)
+                    .font(.headline).truncationMode(.middle)
+                if gallery.selection == zoom.renderedURL, zoom.pixels != nil {
+                    Text(zoom.metadata).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .frame(minWidth: 90, maxWidth: 240, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+            .help(request.title)
+            Spacer(minLength: 0)
+            NativeZoomControls(zoom: zoom, compact: width < 780, sliderWidth: width < 920 ? 70 : 110)
+            Spacer(minLength: 0)
+            if let selected = gallery.selected {
+                ShareLink(item: selected.url) { Label("分享图片", systemImage: "square.and.arrow.up") }
+                    .labelStyle(.iconOnly).help("分享原文件")
+                    .disabled(zoom.pixels == nil || zoom.renderedURL != selected.url)
+                Button { showingInfo.toggle() } label: { Label("图片信息", systemImage: "info.circle") }
+                    .labelStyle(.iconOnly).help("查看图片信息")
+                    .popover(isPresented: $showingInfo) { info(selected) }
+            }
+            Button {
+                NSWorkspace.shared.activateFileViewerSelecting([gallery.selection ?? request.directory])
+            } label: {
+                Label("在 Finder 中显示", systemImage: "folder")
+            }
+            .labelStyle(.iconOnly)
+            .help("在 Finder 中显示")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 56)
+        .background(scheme == .light ? Color.white : Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func info(_ selected: ExportedImage) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(selected.url.lastPathComponent).font(.headline).textSelection(.enabled)
+            Text(selected.role)
+            Text(selected.detail).monospacedDigit()
+            if selected.isScenePreview {
+                Text("整图为静态画面，部分动态效果已省略。").foregroundStyle(.secondary)
+            }
+            if zoom.pixels?.reduced == true {
+                Text("原图过大，当前仅显示缩略图。请在 Finder 中打开原文件。").foregroundStyle(.secondary)
+            }
+        }.padding().frame(width: 280, alignment: .leading)
+    }
+
+    private var fileList: some View {
+        List(selection: Binding(get: { gallery.selection }, set: { if let id = $0 { gallery.selection = id } })) {
+            Section("\(gallery.images.count) 张图片") {
+                ForEach(gallery.images) { image in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(image.url.lastPathComponent).lineLimit(2).truncationMode(.middle)
+                        Text(image.role).font(.callout).foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 3).tag(image.id).help(image.url.lastPathComponent)
+                }
             }
         }
+        .listStyle(.sidebar)
+        .frame(width: min(230, max(164, width * 0.23)))
+        .accessibilityLabel("导出文件")
     }
 }

@@ -8,6 +8,7 @@ struct GalleryPixelImage: Sendable {
     let image: CGImage
     let orientation: CGImagePropertyOrientation
     let animated: Bool
+    var reduced = false
 
     enum Failure: LocalizedError {
         case unavailable, oversized
@@ -19,7 +20,7 @@ struct GalleryPixelImage: Sendable {
         }
     }
 
-    static func read(_ file: URL, in directory: URL) throws -> Self {
+    static func read(_ file: URL, in directory: URL, allowReducedPreview: Bool = false) throws -> Self {
         try Task.checkCancellation()
         let root = StorageScanner.canonicalPath(directory)
         let path = StorageScanner.canonicalPath(file)
@@ -34,7 +35,18 @@ struct GalleryPixelImage: Sendable {
         let depth = metadata[kCGImagePropertyDepth] as? Int ?? 8
         guard (1...16_384).contains(width), (1...16_384).contains(height),
               width * height <= 134_000_000, (1...16).contains(depth),
-              width * height * (depth > 8 ? 8 : 4) <= 536_870_912 else { throw Failure.oversized }
+              width * height * (depth > 8 ? 8 : 4) <= 536_870_912 else {
+            // Preserve fit-to-window for oversized exports without pretending a thumbnail is 1:1.
+            guard allowReducedPreview, (1...65_536).contains(width), (1...65_536).contains(height),
+                  width * height <= 268_435_456, (1...16).contains(depth), !Task.isCancelled,
+                  let thumbnail = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceThumbnailMaxPixelSize: 2560,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceShouldCacheImmediately: true
+                  ] as CFDictionary) else { throw Failure.oversized }
+            return Self(image: thumbnail, orientation: .up, animated: CGImageSourceGetCount(src) > 1, reduced: true)
+        }
         try Task.checkCancellation()
         guard let image = CGImageSourceCreateImageAtIndex(src, 0,
                 [kCGImageSourceShouldCacheImmediately: true] as CFDictionary),

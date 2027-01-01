@@ -45,7 +45,7 @@ struct XRayComparisonView: View {
                     ProgressView("正在读取图片…")
                 }
             }
-            .frame(minHeight: 220)
+            .frame(minHeight: 176)
             controls.frame(height: 30)
             if let pair {
                 HStack {
@@ -69,7 +69,7 @@ struct XRayComparisonView: View {
             .disabled(saving)
         }
         .padding(20)
-        .frame(minWidth: 720, minHeight: 500)
+        .frame(minWidth: 600, idealWidth: 780, minHeight: 430, idealHeight: 530)
         .interactiveDismissDisabled(saving)
         .alert("保存图片", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("好", role: .cancel) {}

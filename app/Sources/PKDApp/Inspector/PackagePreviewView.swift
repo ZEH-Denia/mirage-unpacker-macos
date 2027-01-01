@@ -11,6 +11,8 @@ struct PackagePreviewView: View {
     var quality: SceneRenderQuality = .high
     var reduceMotion = false
     var xrayComparison: ((URL, URL) -> AnyView)? = nil
+    // Keep one temporary output lease while switching between the canvas and its file browser.
+    var existingPreview: PackagePreview? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var preview: PackagePreview?
@@ -32,9 +34,12 @@ struct PackagePreviewView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Button { close() } label: { Image(systemName: "xmark") }
-                    .accessibilityLabel("关闭预览")
+                    .accessibilityLabel("关闭包内文件")
                     .keyboardShortcut(.cancelAction)
-                Text(item.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text("包内文件").font(.subheadline).foregroundStyle(.secondary)
+                }
                 Spacer()
                 if let preview {
                     if !preview.warnings.isEmpty { warnings(preview) }
@@ -65,7 +70,7 @@ struct PackagePreviewView: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 770, idealWidth: 950, minHeight: 525, idealHeight: 640)
+        .frame(minWidth: 620, idealWidth: 950, minHeight: 430, idealHeight: 640)
         .task(id: attempt) { await open() }
         .onDisappear {
             saving?.cancel()
@@ -73,7 +78,7 @@ struct PackagePreviewView: View {
         }
         .sheet(item: $pair) { value in
             if let xrayComparison {
-                xrayComparison(value.normal, value.xray).frame(minWidth: 780, minHeight: 530)
+                xrayComparison(value.normal, value.xray).frame(idealWidth: 780, idealHeight: 530)
             }
         }
         .sheet(isPresented: $showingComparison) {
@@ -201,7 +206,7 @@ struct PackagePreviewView: View {
                                            description: Text(query.isEmpty ? "切换到原始文件列表查看包内目录。" : "请更换搜索词。"))
                 }
             }
-            .padding(16).frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            .padding(16).frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -259,9 +264,14 @@ struct PackagePreviewView: View {
     @MainActor private func open() async {
         let current = attempt
         do {
-            let result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers, quality: quality) { message in
-                Task { @MainActor in
-                    if attempt == current && preview == nil { stage = message }
+            let result: PackagePreview
+            if let existingPreview {
+                result = existingPreview
+            } else {
+                result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers, quality: quality) { message in
+                    Task { @MainActor in
+                        if attempt == current && preview == nil { stage = message }
+                    }
                 }
             }
             try Task.checkCancellation()
@@ -306,7 +316,7 @@ private extension PreviewComparison {
     }
 }
 
-private struct PreviewComparisonSheet: View {
+struct PreviewComparisonSheet: View {
     let comparison: PreviewComparison
     let reference: URL
     let result: URL
@@ -336,7 +346,7 @@ private struct PreviewComparisonSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(20)
-        .frame(minWidth: 760, idealWidth: 930, minHeight: 510, idealHeight: 620)
+        .frame(minWidth: 620, idealWidth: 930, minHeight: 430, idealHeight: 620)
     }
 
     private func side(_ title: String, size: PreviewComparison.Dimensions?, url: URL, crop: Bool = false) -> some View {
