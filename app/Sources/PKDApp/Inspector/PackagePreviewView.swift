@@ -19,6 +19,7 @@ struct PackagePreviewView: View {
     @State private var focus: String?
     @State private var selected: Set<String> = []
     @State private var pair: PackagePreview.Pair?
+    @State private var showingComparison = false
     @State private var showingFolder = false
     @State private var saving: Task<Void, Never>?
     @State private var saved: URL?
@@ -70,6 +71,11 @@ struct PackagePreviewView: View {
         .sheet(item: $pair) { value in
             if let xrayComparison {
                 xrayComparison(value.normal, value.xray).frame(minWidth: 780, minHeight: 530)
+            }
+        }
+        .sheet(isPresented: $showingComparison) {
+            if let preview, let reference = preview.referenceURL, let result = preview.sceneURL {
+                PreviewComparisonSheet(comparison: preview.comparison, reference: reference, result: result)
             }
         }
         .fileImporter(isPresented: $showingFolder, allowedContentTypes: [.folder]) { result in
@@ -173,12 +179,29 @@ struct PackagePreviewView: View {
                     Divider()
                     Text(preview.sceneSummary).font(.callout).foregroundStyle(.secondary)
                         .lineLimit(3).help(preview.sceneSummary)
+                    if preview.sceneURL != nil {
+                        comparisonLine(preview.comparison)
+                    }
                 } else {
                     ContentUnavailableView("没有可查看的内容", systemImage: "photo.on.rectangle.angled",
                                            description: Text(query.isEmpty ? "切换到原始文件列表查看包内目录。" : "请更换搜索词。"))
                 }
             }
             .padding(16).frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func comparisonLine(_ comparison: PreviewComparison) -> some View {
+        HStack(spacing: 8) {
+            Label(comparison.summary, systemImage: comparison.icon)
+                .font(.callout)
+                .foregroundStyle(comparison.status == .different ? Color.orange : Color.secondary)
+                .lineLimit(2)
+                .help(comparison.detail)
+            if comparison.status != .unavailable {
+                Button("并排对比…") { showingComparison = true }
+                    .controlSize(.small)
+            }
         }
     }
 
@@ -241,6 +264,104 @@ struct PackagePreviewView: View {
             }
             do { saved = try await preview.save(ids: ids, to: directory) }
             catch { if !Task.isCancelled { saveError = error.localizedDescription } }
+        }
+    }
+}
+
+private extension PreviewComparison {
+    var icon: String {
+        switch status {
+        case .similar: return "checkmark.circle"
+        case .different: return "exclamationmark.triangle"
+        case .review: return "rectangle.split.2x1"
+        case .unavailable: return "info.circle"
+        }
+    }
+}
+
+private struct PreviewComparisonSheet: View {
+    let comparison: PreviewComparison
+    let reference: URL
+    let result: URL
+    @Environment(\.dismiss) private var dismiss
+    @State private var showCrop = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("整图对比", systemImage: "rectangle.split.2x1").font(.title2.bold())
+                Spacer()
+                if comparison.centerCropped {
+                    Toggle("查看中心裁切范围", isOn: $showCrop).toggleStyle(.switch)
+                        .help("只改变当前视图，不修改文件。")
+                }
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 18) {
+                side("壁纸自带预览", size: comparison.previewSize, url: reference)
+                side("场景整图", size: comparison.exportedSize, url: result, crop: showCrop)
+            }
+            Divider()
+            Label(comparison.summary, systemImage: comparison.icon).font(.headline)
+            Text(comparison.detail)
+                .font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Text("对比只反映两张缩略图的外观。壁纸作者可以另选封面、画幅和动画帧。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(20)
+        .frame(minWidth: 760, idealWidth: 930, minHeight: 510, idealHeight: 620)
+    }
+
+    private func side(_ title: String, size: PreviewComparison.Dimensions?, url: URL, crop: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if let size { Text(size.label).monospacedDigit().foregroundStyle(.secondary) }
+            }
+            ComparisonStill(url: url, cropTo: crop ? comparison.previewSize : nil)
+            Text(url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                .foregroundStyle(.secondary).help(url.lastPathComponent)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity)
+    }
+}
+
+/// 与自动对比一致，动画只显示首帧。切换裁切仅改变显示范围，始终保持像素宽高比。
+private struct ComparisonStill: View {
+    let url: URL
+    let cropTo: PreviewComparison.Dimensions?
+    @State private var image: CGImage?
+    @State private var failed = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.45))
+            if let image {
+                if let cropTo {
+                    Color.clear
+                        .aspectRatio(CGFloat(cropTo.width) / CGFloat(cropTo.height), contentMode: .fit)
+                        .overlay {
+                            Image(decorative: image, scale: 1).resizable().scaledToFill()
+                        }.clipped()
+                } else {
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
+                }
+            } else if failed {
+                Text("文件已不可用").foregroundStyle(.secondary)
+            } else {
+                ProgressView()
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(failed ? "文件已不可用" : url.lastPathComponent)
+        .task(id: url) {
+            let task = Task.detached(priority: .userInitiated) { ThumbnailLoader.thumbnail(for: url, maxPixel: 1536) }
+            let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled else { return }
+            image = result
+            failed = result == nil
         }
     }
 }

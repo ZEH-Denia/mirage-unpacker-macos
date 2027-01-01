@@ -32,6 +32,9 @@ public final class PackagePreview: @unchecked Sendable {
     public let layerCount: Int
     public let sceneSummary: String
     public let warnings: [String]
+    public let comparison: PreviewComparison
+    public let referenceURL: URL?
+    public let sceneURL: URL?
 
     // 构造后不再修改，预览与每次原文件提取使用不同租约。保存任务完成前持有该实例。
     private let lease: TemporaryOutputs.Lease
@@ -43,7 +46,8 @@ public final class PackagePreview: @unchecked Sendable {
 
     private init(lease: TemporaryOutputs.Lease, engine: URL, package: URL,
                  fingerprint: PackageInfoCache.Fingerprint, info: PkgInfo, title: String,
-                 images: [Asset], pairs: [Pair], layerCount: Int, summary: String, warnings: [String]) {
+                 images: [Asset], pairs: [Pair], layerCount: Int, summary: String, warnings: [String],
+                 comparison: PreviewComparison, referenceURL: URL?, sceneURL: URL?) {
         self.lease = lease
         self.engine = engine
         self.package = package
@@ -55,6 +59,9 @@ public final class PackagePreview: @unchecked Sendable {
         self.layerCount = layerCount
         self.sceneSummary = summary
         self.warnings = warnings
+        self.comparison = comparison
+        self.referenceURL = referenceURL
+        self.sceneURL = sceneURL
         self.originals = info.entries.map {
             Asset(kind: .original, path: $0.path, bytes: $0.size, image: nil, frames: 0, role: "包内原件")
         }
@@ -156,9 +163,15 @@ public final class PackagePreview: @unchecked Sendable {
                 if scenePath == prefix + path { images.insert(asset, at: 0) } else { images.append(asset) }
             }
             if !layers.isEmpty && pairs.isEmpty { warnings.append("发现 X-Ray 效果，无法匹配完整的图片对。") }
+            try Task.checkCancellation()
+            let referenceURL = PreviewComparison.reference(for: item, in: root)
+            if sceneURL != nil && referenceURL != nil { onStage("对比自带预览与整图…") }
+            let comparison = PreviewComparison.compare(exported: sceneURL, preview: referenceURL)
+            try Task.checkCancellation()
             return PackagePreview(lease: temp, engine: engineURL, package: package, fingerprint: identity, info: info,
                                   title: item.title, images: images, pairs: pairs, layerCount: layers.count,
-                                  summary: summary, warnings: warnings)
+                                  summary: summary, warnings: warnings,
+                                  comparison: comparison, referenceURL: referenceURL, sceneURL: sceneURL)
         } onCancel: { session.cancelImmediately() }
         handedOff = true
         return result
