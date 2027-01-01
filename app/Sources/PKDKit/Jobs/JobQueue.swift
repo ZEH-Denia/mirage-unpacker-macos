@@ -383,14 +383,7 @@ public final class JobQueue: ObservableObject {
                 logSink.append(jobID: jobID, text: "读取包信息失败：\(error.message)", kind: .warning)
             }
         }
-        let mayContainScene = expected.map {
-            let assessment = ExportAssessment(info: $0)
-            if assessment.hasSceneDescription || [.model, .layered].contains(assessment.kind) { return true }
-            let extensions: Set<String> = ["jpg", "jpeg", "webp", "png"]
-            return $0.entries.lazy.filter { extensions.contains(($0.path as NSString).pathExtension.lowercased()) }.prefix(2).count == 2
-        } ?? true
-        let needsSceneCheck = imageExport && job.sceneImageContent != .parts &&
-            (job.sceneImageContent == .complete || mayContainScene)
+        let needsSceneCheck = imageExport && job.sceneImageContent != .parts
         var extractionRequest = job.request
         if imageExport {
             extractionRequest.copyProjectFiles = false
@@ -448,7 +441,11 @@ public final class JobQueue: ObservableObject {
                 let workDirectory = job.request.outputDirectory
                 let quality = job.sceneQuality
                 let clean = job.cleanStaticLayers
+                let knownContents = report.verdict == .success ? expected : nil
                 let task = Task.detached(priority: .userInitiated) { () -> PreviewResult in
+                    if let (still, details) = ImageExporter.soleStill(in: workDirectory, expected: knownContents, quality: quality) {
+                        return .notNeeded(originalImage: still, report: details)
+                    }
                     do {
                         let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory, flattenSingleLayerAlpha: true, quality: quality, cleanStaticLayers: clean)
                         return outcome.rendered ? .rendered(outcome.report) : .notNeeded(originalImage: outcome.originalImage, report: outcome.report)
@@ -471,13 +468,16 @@ public final class JobQueue: ObservableObject {
                     warning = report.tileSummary ?? "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
                 case .notNeeded(let originalImage, let report):
                     job.sceneReport = report
-                    if job.sceneImageContent == .complete { sceneImage = originalImage }
-                    warning = nil
+                    sceneImage = originalImage
+                    if originalImage == nil {
+                        sceneImageFailure = "场景预览未完成：缺少可合成的图层或布局，未生成整图。"
+                    }
+                    warning = sceneImageFailure
                 case .failed(let error):
                     sceneImageFailure = "无法生成场景整图：\(error)"
                     warning = job.sceneImageContent == .complete
                         ? sceneImageFailure
-                        : "实验性场景预览未完成：\(error)；已保留可导出的素材"
+                        : "场景预览未完成：\(error)；未生成整图，保留可用散件。"
                 }
                 if let warning {
                     previewIncomplete = true
@@ -490,7 +490,7 @@ public final class JobQueue: ObservableObject {
             if report.verdict.isSuccess, job.sceneImageContent != .complete {
                 let task = Task.detached(priority: .userInitiated) {
                     let layers = XRayAnalyzer.analyze(outputDirectory: work)
-                    return XRayLabeler.label(layers, in: work)
+                    return XRayLabeler.label(layers, in: work, renameFiles: !imageExport)
                 }
                 xrayTasks[jobID] = task
                 let summary = await task.value
@@ -554,6 +554,10 @@ public final class JobQueue: ObservableObject {
                 let result = await writer.value
                 imageWriteTasks[jobID] = nil
                 job.exportedImages = result
+                if content == .both, result.sceneFilename != nil, result.files.count + result.skippedFiles.count == 1,
+                   result.failures.isEmpty && result.filteredCount == 0 && result.duplicateCount == 0 {
+                    job.warnings.append("已保存整图。包内没有其他可导出的图片散件。")
+                }
                 if job.state != .cancelling, let name = result.sceneFilename {
                     let file = result.directory.appendingPathComponent(name)
                     let item = job.item

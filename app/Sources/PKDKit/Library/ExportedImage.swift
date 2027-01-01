@@ -55,7 +55,7 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
         let values = try root.resourceValues(forKeys: [.isDirectoryKey])
         guard values.isDirectory == true else { throw CocoaError(.fileReadUnsupportedScheme) }
         guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey], options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
-        let extensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"]
+        let extensions = ImageExporter.imageExtensions
         var images: [ExportedImage] = []
         for case let url as URL in enumerator {
             try Task.checkCancellation()
@@ -67,7 +67,8 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
                   let width = metadata[kCGImagePropertyPixelWidth] as? Int,
                   let height = metadata[kCGImagePropertyPixelHeight] as? Int else { continue }
             let isScenePreview = scenePreviewStatus(at: url) == true
-            guard includeProjectPreview || isScenePreview || url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
+            if !includeProjectPreview && !isScenePreview && url.lastPathComponent.lowercased() == "preview.jpg",
+               StorageScanner.canonicalPath(url.deletingLastPathComponent()) == StorageScanner.canonicalPath(root) { continue }
             images.append(ExportedImage(url: url, width: width, height: height, bytes: Int64(info.fileSize ?? 0),
                                         isScenePreview: isScenePreview,
                                         modifiedAt: info.contentModificationDate ?? .distantPast))

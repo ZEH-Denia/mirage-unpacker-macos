@@ -137,7 +137,7 @@ public enum XRayLabeler {
     public static let xraySuffix = " [X-Ray]"
     private static let imageExtensions = ["jpg", "jpeg", "png", "gif", "webp", "mp4"]
 
-    public static func label(_ layers: [XRayLayer], in directory: URL) -> XRayLabelSummary {
+    public static func label(_ layers: [XRayLayer], in directory: URL, renameFiles: Bool = true) -> XRayLabelSummary {
         var summary = XRayLabelSummary(layers: layers)
         guard !layers.isEmpty else { return summary }
 
@@ -146,7 +146,7 @@ public enum XRayLabeler {
         for layer in layers {
             if Task.isCancelled { break }
             if let base = layer.baseTexture, renamed.insert(base).inserted {
-                if let name = labelTexture(base, suffix: cleanSuffix, in: directory, summary: &summary) {
+                if let name = labelTexture(base, suffix: renameFiles ? cleanSuffix : nil, in: directory, summary: &summary) {
                     summary.cleanFiles.append(name)
                 }
             }
@@ -154,7 +154,7 @@ public enum XRayLabeler {
             for texture in layer.xrayTextures where texture != layer.baseTexture {
                 if Task.isCancelled { break }
                 guard renamed.insert(texture).inserted else { continue }
-                if let name = labelTexture(texture, suffix: xraySuffix, in: directory, summary: &summary) {
+                if let name = labelTexture(texture, suffix: renameFiles ? xraySuffix : nil, in: directory, summary: &summary) {
                     summary.xrayFiles.append(name)
                 }
             }
@@ -163,7 +163,7 @@ public enum XRayLabeler {
         return summary
     }
 
-    private static func labelTexture(_ texture: String, suffix: String, in directory: URL,
+    private static func labelTexture(_ texture: String, suffix: String?, in directory: URL,
                                      summary: inout XRayLabelSummary) -> String? {
         let path = texture.replacingOccurrences(of: "\\", with: "/")
         let prefix = "materials/"
@@ -183,13 +183,20 @@ public enum XRayLabeler {
     }
 
     /// 在指定根目录下按精确路径查找，遇到同名项时保留原纹理供导出。
-    private static func applySuffix(_ suffix: String, to relative: String, in root: URL,
+    private static func applySuffix(_ suffix: String?, to relative: String, in root: URL,
                                     warnings: inout [String]) -> String? {
         guard let base = safePackageRelativeURL(relative, in: root) else { return nil }
         let fileManager = FileManager.default
         var alreadyLabeled: String?
         for ext in imageExtensions {
             let source = base.appendingPathExtension(ext)
+            // 图片导出只给最终副本命名，避免移动被整图直出引用的原始纹理。
+            guard let suffix else {
+                if (try? fileManager.attributesOfItem(atPath: source.path)[.type]) as? FileAttributeType == .typeRegular {
+                    return "\(relative).\(ext)"
+                }
+                continue
+            }
             let target = URL(fileURLWithPath: base.path + suffix + "." + ext)
             let targetPath = "\(relative)\(suffix).\(ext)"
             let sourceAttributes = try? fileManager.attributesOfItem(atPath: source.path)

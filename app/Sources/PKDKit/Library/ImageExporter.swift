@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 
 public enum SceneImageContent: String, CaseIterable, Sendable, Codable {
     case complete, parts, both
@@ -74,7 +75,35 @@ public enum ImageExporter {
         commitLock.unlock()
     }
 
-    private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "webp"]
+    static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "webp", "apng", "heic", "heif", "tif", "tiff", "bmp", "avif"]
+
+    /// 没有布局信息时，仅当原包明确只有一个静态图片来源，才可无损直出。
+    /// 不能用解包后幸存的单个文件掩盖其他纹理丢失、动画、遮罩或场景解析失败。
+    static func soleStill(in directory: URL, expected: PkgInfo?, quality: SceneRenderQuality) -> (URL, ScenePreviewReport)? {
+        guard let expected, !expected.entries.isEmpty else { return nil }
+        let paths = expected.entries.map { $0.path.replacingOccurrences(of: "\\", with: "/").lowercased() }
+        let candidates = paths.filter { path in
+            let ext = (path as NSString).pathExtension
+            return ext == "tex" || imageExtensions.contains(ext)
+        }
+        guard candidates.count == 1, let only = candidates.first,
+              !paths.contains(where: {
+                  $0.hasSuffix(".json") || $0.hasSuffix(".mdl") || $0.hasSuffix(".js") ||
+                  $0.hasPrefix("effects/") || $0.hasPrefix("particles/") ||
+                  ["mp4", "m4v", "mov", "webm"].contains(($0 as NSString).pathExtension)
+              }),
+              !only.contains("mask"), !only.contains("noise"), !only.contains("遮罩"),
+              let files = try? ExportedImage.scan(directory: directory), files.count == 1,
+              let file = files.first, file.width > 0, file.height > 0,
+              let src = CGImageSourceCreateWithURL(file.url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(src) == 1 else { return nil }
+        var details = ScenePreviewReport()
+        details.quality = quality
+        details.originalPassthrough = true
+        details.outputWidth = file.width
+        details.outputHeight = file.height
+        return (file.url, details)
+    }
 
     public static func export(from workDirectory: URL,
                               to root: URL,
@@ -115,7 +144,7 @@ public enum ImageExporter {
         }
         if sceneImageContent != .complete {
             failures = xray.warnings + xray.missingTextureWarnings
-            sources += collectSources(in: workDirectory, xray: xray, fileManager: fileManager,
+            sources += collectSources(in: workDirectory, xray: xray, includeAll: sceneImageContent == .both, fileManager: fileManager,
                                       failures: &failures, isCancelled: isCancelled)
         }
         var filteredCount = 0
@@ -344,12 +373,14 @@ public enum ImageExporter {
 
     private static func collectSources(in workDirectory: URL,
                                        xray: XRayLabelSummary,
+                                       includeAll: Bool,
                                        fileManager: FileManager,
                                        failures: inout [String],
                                        isCancelled: () -> Bool) -> [Source] {
-        // 1. 有 X-Ray：只取那两层
+        // 正常层、X-Ray 层先按角色命名。双模式随后补齐普通纹理和遮罩。
+        var labeled: [Source] = []
+        var includedPaths = Set<String>()
         if !xray.cleanFiles.isEmpty || !xray.xrayFiles.isEmpty {
-            var sources: [Source] = []
             let materials = safePackageRelativeURL("materials", in: workDirectory)
             for (paths, role) in [(xray.cleanFiles, "正常"), (xray.xrayFiles, "X-Ray")] {
                 for path in paths {
@@ -365,13 +396,15 @@ public enum ImageExporter {
                         failures.append("未找到\(role)层纹理：\(path)")
                         continue
                     }
-                    sources.append(Source(url: url, role: role))
+                    if includeAll && !imageExtensions.contains(url.pathExtension.lowercased()) { continue }
+                    guard includedPaths.insert(StorageScanner.canonicalPath(url)).inserted else { continue }
+                    labeled.append(Source(url: url, role: role))
                 }
             }
-            if !sources.isEmpty { return sources }
+            if !includeAll && !labeled.isEmpty { return labeled }
         }
 
-        // 2. 没有 X-Ray：取全部转换后的图片（排除预览图），保留原文件名
+        // 每个独立图层都保留。只按来源路径排除已列出的图层，不按像素去重。
         let enumerator = fileManager.enumerator(
             at: workDirectory,
             includingPropertiesForKeys: [.isRegularFileKey],
@@ -379,18 +412,23 @@ public enum ImageExporter {
         )
 
         var sources: [Source] = []
-        let sceneOutput = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
+        let root = StorageScanner.canonicalPath(workDirectory)
         while let url = enumerator?.nextObject() as? URL {
             if isCancelled() { return [] }
             let ext = url.pathExtension.lowercased()
             guard imageExtensions.contains(ext) else { continue }
-            guard url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
-            guard url.standardizedFileURL != sceneOutput.standardizedFileURL else { continue }
+            let path = StorageScanner.canonicalPath(url)
+            guard path.hasPrefix(root + "/"), !includedPaths.contains(path),
+                  path != root + "/" + ExperimentalPuppetPreview.outputName else { continue }
+            let isPreviewName = url.lastPathComponent.lowercased() == "preview.jpg"
+            if isPreviewName, StorageScanner.canonicalPath(url.deletingLastPathComponent()) == root { continue }
             guard (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else { continue }
 
-            sources.append(Source(url: url, role: url.deletingPathExtension().lastPathComponent))
+            // 子目录中的同名素材平铺后也不能被结果相册误认成项目封面。
+            let role = isPreviewName ? "preview（素材）" : url.deletingPathExtension().lastPathComponent
+            sources.append(Source(url: url, role: role))
         }
 
-        return sources.sorted { $0.url.path < $1.url.path }
+        return labeled + sources.sorted { $0.url.path < $1.url.path }
     }
 }
