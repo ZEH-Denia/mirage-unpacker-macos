@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 
-/// MDLV0023 骨骼/蒙皮解析与默认静态姿态。
+/// MDLV0021–0023 骨骼/蒙皮解析与默认静态姿态。
 ///
 /// 格式参考（仅参考**格式事实**，实现为本项目独立编写，未复制上游代码）：
 /// - 字段顺序 / 顶点位标志与 stride / 段落布局 / 姿态与四元数约定，参考公开实现
@@ -34,6 +34,7 @@ public enum PuppetSkinning {
         public var animationCount = 0
         public var appliedAnimation: Int32?
         public var appliedBlend: Double = 0
+        public var appliedAnimations: [Int32] = []
         public var note: String?
     }
 
@@ -42,15 +43,24 @@ public enum PuppetSkinning {
         var reader = Reader(data: data)
         guard let parsed = try parse(reader: &reader) else { return nil }
         var info = Info(boneCount: parsed.bones.count, animationCount: parsed.animations.count)
-        guard let layer = try singleAnimationLayer(layers, animations: parsed.animations, info: &info) else {
-            info.note = "no usable animation layer; bind pose"
+        guard let chosen = animationLayers(layers, model: parsed, info: &info), let first = chosen.first else {
+            info.note = info.note ?? "no usable animation layer; bind pose"
             return (bindGeometry(parsed), info)
         }
-        info.appliedAnimation = layer.id
-        info.appliedBlend = layer.blend
-        guard let posed = try skinned(parsed, layer: layer) else { return nil }
-        if layer.blend < 0.999 { info.note = "blend < 1: linear approximation" }
+        guard let posed = try skinned(parsed, layers: chosen) else { return nil }
+        info.appliedAnimation = first.id
+        info.appliedAnimations = chosen.map(\.id)
+        info.appliedBlend = first.blend
+        if chosen.contains(where: { $0.blend < 0.999 }) { info.note = "partial blend: TRS interpolation" }
         return (posed, info)
+    }
+
+    /// 无动画、骨骼段截断或无法确认动画姿态时，只读位置、UV 和索引。
+    /// 不能假设图集总是 80 字节顶点，也不能把整张纹理当作一块可直接绘制的矩形。
+    static func staticMesh(data: Data) throws -> Geometry? {
+        var reader = Reader(data: data)
+        guard let model = try parse(reader: &reader, geometryOnly: true) else { return nil }
+        return bindGeometry(model)
     }
 
     // MARK: - 数据结构
@@ -79,7 +89,7 @@ public enum PuppetSkinning {
         var name: String
         var fps: Double
         var length: Int
-        var boneFrames: [[Frame]]   // [bone][frame]
+        var firstFrames: [Frame?]   // 静态还原只需每根骨骼的首帧，空轨道继承绑定变换
     }
 
     struct ParsedModel {
@@ -99,7 +109,7 @@ public enum PuppetSkinning {
     private struct Reader {
         let data: Data
         var offset = 0
-        init(data: Data) { self.data = data }
+        init(data: Data) { self.data = data.startIndex == 0 ? data : Data(data) }
         var remaining: Int { data.count - offset }
         mutating func u8() throws -> UInt8 {
             guard remaining >= 1 else { throw FormatError.truncated }
@@ -151,7 +161,7 @@ public enum PuppetSkinning {
 
     private enum FormatError: Error { case truncated, invalid, unsupported }
 
-    private static func parse(reader: inout Reader) throws -> ParsedModel? {
+    private static func parse(reader: inout Reader, geometryOnly: Bool = false) throws -> ParsedModel? {
         let tag = try reader.tag()
         guard tag.hasPrefix("MDLV"), let version = Int(tag.suffix(4)), version >= 21, version <= 23 else {
             return nil
@@ -185,27 +195,37 @@ public enum PuppetSkinning {
         let hasSkinWeight = meshFlag & 0x1_000000 != 0
         let hasUV = meshFlag & (0x8 | 0x20) != 0
         let hasUV2 = meshFlag & 0x20 != 0
+        guard hasUV else { return nil }
+        // 不认识的顶点标志可能改变 UV 的偏移。新静态路径只接受已知布局。
+        if geometryOnly {
+            let knownFlags: UInt32 = 0x0181002f
+            guard meshFlag & ~knownFlags == 0, meshFlag & 1 != 0 else { return nil }
+        }
 
         var vertices: [Vertex] = []
         vertices.reserveCapacity(vertexCount)
-        for _ in 0..<vertexCount {
+        for index in 0..<vertexCount {
+            if index % 1024 == 0 { try Task.checkCancellation() }
             let position = CGPoint(x: CGFloat(try reader.f32()), y: CGFloat(try reader.f32()))
-            _ = try reader.f32()                                   // z
+            let z = try reader.f32()
+            if geometryOnly, abs(z) >= 0.00001 { return nil }
             if hasNormal { try reader.skip(12) }
             if hasTangent { try reader.skip(16) }
             if hasExtra4 { try reader.skip(4) }
             var ids: [UInt32] = []
-            if hasSkinBlend {
-                for _ in 0..<4 { ids.append(try reader.u32()) }
-            }
             var weights: [Double] = []
-            if hasSkinWeight {
-                for _ in 0..<4 { weights.append(Double(try reader.f32())) }
+            if geometryOnly {
+                if hasSkinBlend { try reader.skip(16) }
+                if hasSkinWeight { try reader.skip(16) }
+            } else {
+                if hasSkinBlend {
+                    for _ in 0..<4 { ids.append(try reader.u32()) }
+                }
+                if hasSkinWeight {
+                    for _ in 0..<4 { weights.append(try reader.f32()) }
+                }
             }
-            var uv = CGPoint.zero
-            if hasUV {
-                uv = CGPoint(x: CGFloat(try reader.f32()), y: CGFloat(try reader.f32()))
-            }
+            let uv = CGPoint(x: CGFloat(try reader.f32()), y: CGFloat(try reader.f32()))
             if hasUV2 { try reader.skip(8) }
             vertices.append(Vertex(position: position, uv: uv, boneIDs: ids, weights: weights))
         }
@@ -220,12 +240,17 @@ public enum PuppetSkinning {
         guard triangleCount > 0, triangleCount <= 500_000 else { return nil }
         var indices: [UInt16] = []
         indices.reserveCapacity(triangleCount * 3)
-        for _ in 0..<triangleCount {
+        for index in 0..<triangleCount {
+            if index % 4096 == 0 { try Task.checkCancellation() }
             for _ in 0..<3 {
                 let value = UInt32(try reader.u16())
                 guard value < UInt32(vertexCount) else { return nil }
                 indices.append(UInt16(value))
             }
+        }
+
+        if geometryOnly {
+            return ParsedModel(vertices: vertices, indices: indices, bones: [], animations: [])
         }
 
         // 网格尾部：Parts（mdlv≥21）与 Masks（mdlv>21）。格式参考公开的段落布局。
@@ -336,9 +361,8 @@ public enum PuppetSkinning {
             matrix.reserveCapacity(16)
             for _ in 0..<16 { matrix.append(try reader.f32()) }
             _ = try reader.cstring()                   // simulation json
-            // 父索引必须严格小于自身；出现前向引用（含 0↔1 循环）说明拓扑不可信，
-            // 按“无法确认就回退”处理，避免静默套用错误姿态。
-            if parent != noParent && Int(parent) >= index {
+            // 索引沿用文件原序，先检查边界；求姿态时按拓扑顺序解算并排除环。
+            if parent != noParent && (Int(parent) >= count || Int(parent) == index) {
                 throw FormatError.unsupported
             }
             let parentIndex = parent == noParent ? nil : Int(parent)
@@ -367,8 +391,8 @@ public enum PuppetSkinning {
             guard boneCount <= maxBones, length >= 0, length <= 1_000_000 else {
                 throw FormatError.unsupported
             }
-            var boneFrames: [[Frame]] = []
-            boneFrames.reserveCapacity(boneCount)
+            var firstFrames: [Frame?] = []
+            firstFrames.reserveCapacity(boneCount)
             for _ in 0..<boneCount {
                 _ = try reader.i32()                    // unk
                 let byteSize = Int(try reader.u32())
@@ -377,20 +401,17 @@ public enum PuppetSkinning {
                 guard frameCount <= maxFrames, frameCount <= reader.remaining / 36 else {
                     throw FormatError.truncated
                 }
-                var frames: [Frame] = []
-                frames.reserveCapacity(frameCount)
-                for _ in 0..<frameCount {
-                    let position = Vec3(try reader.f32(), try reader.f32(), try reader.f32())
-                    let angle = Vec3(try reader.f32(), try reader.f32(), try reader.f32())
-                    let scale = Vec3(try reader.f32(), try reader.f32(), try reader.f32())
-                    frames.append(Frame(position: position, angle: angle, scale: scale))
-                }
-                boneFrames.append(frames)
+                guard frameCount > 0 else { firstFrames.append(nil); continue }
+                let position = Vec3(try reader.f32(), try reader.f32(), try reader.f32())
+                let angle = Vec3(try reader.f32(), try reader.f32(), try reader.f32())
+                let scale = Vec3(try reader.f32(), try reader.f32(), try reader.f32())
+                firstFrames.append(Frame(position: position, angle: angle, scale: scale))
+                try reader.skip((frameCount - 1) * 36)
             }
             try skipAnimationTail(reader: &reader, version: version, boneCount: boneCount,
                                   length: length, end: end)
             animations.append(Animation(id: id, name: name, fps: fps, length: length,
-                                        boneFrames: boneFrames))
+                                        firstFrames: firstFrames))
         }
         return animations
     }
@@ -508,30 +529,66 @@ public enum PuppetSkinning {
         var animation: Animation
     }
 
-    private static func singleAnimationLayer(_ layers: [[String: Any]]?,
-                                             animations: [Animation],
-                                             info: inout Info) throws -> LayerSelection? {
+    /// 多个动画首帧仅在各自控制不同骨骼时合并；没有混合顺序依据的轨道不猜测。
+    private static func animationLayers(_ layers: [[String: Any]]?, model: ParsedModel,
+                                        info: inout Info) -> [LayerSelection]? {
         guard let layers, !layers.isEmpty else { return nil }
-        var chosen: LayerSelection?
+        // 与场景属性一致，绑定取包内保存值，不执行脚本或条件。
+        func value(_ raw: Any?) -> Any? {
+            if let binding = raw as? [String: Any] { return binding["value"] }
+            return raw
+        }
+        var chosen: [LayerSelection] = []
+        var animated = Set<Int>()
+        var animationIDs = Set<Int32>()
         for layer in layers {
-            guard let rawID = layer["animation"] as? Int else { continue }
-            guard layer["visible"] as? Bool ?? true else { continue }
-            if layer["additive"] as? Bool == true {
+            if let raw = layer["visible"] {
+                guard let visible = value(raw) as? Bool else { return nil }
+                if !visible { continue }
+            }
+            guard layer["animation"] != nil else { continue }
+            guard let rawID = value(layer["animation"]) as? Int, let id = Int32(exactly: rawID) else { return nil }
+            var blend = 1.0
+            if let raw = layer["blend"] {
+                guard let weight = value(raw) as? NSNumber,
+                      CFGetTypeID(weight) != CFBooleanGetTypeID(), weight.doubleValue.isFinite else { return nil }
+                blend = min(1, max(0, weight.doubleValue))
+            }
+            if blend == 0 { continue }
+            if let raw = layer["additive"], value(raw) as? Bool != false {
                 info.note = "additive layer unsupported"
                 return nil
             }
-            guard let animation = animations.first(where: { $0.id == Int32(rawID) }) else {
-                info.note = "referenced animation \(rawID) not found"
+            guard animationIDs.insert(id).inserted,
+                  let animation = model.animations.first(where: { $0.id == id }) else {
+                info.note = "unknown or repeated animation \(id)"
                 return nil
             }
-            guard chosen == nil else {
-                info.note = "multiple animation layers"
-                return nil
+            for (bone, frame) in animation.firstFrames.enumerated() where frame != nil {
+                guard bone < model.bones.count, animated.insert(bone).inserted else {
+                    info.note = "overlapping or unknown bone track"
+                    return nil
+                }
             }
-            let blend = min(1, max(0, (layer["blend"] as? Double) ?? 1))
-            chosen = LayerSelection(id: Int32(rawID), blend: blend, animation: animation)
+            chosen.append(LayerSelection(id: id, blend: blend, animation: animation))
         }
-        return chosen
+        return animated.isEmpty ? nil : chosen
+    }
+
+    /// 稳定拓扑排序保留原始骨骼索引，既允许父骨骼后置，也避免长链递归。
+    private static func parentFirst(_ bones: [Bone]) -> [Int]? {
+        var children = Array(repeating: [Int](), count: bones.count)
+        var order: [Int] = []
+        for (index, bone) in bones.enumerated() {
+            if let parent = bone.parent { children[parent].append(index) }
+            else { order.append(index) }
+        }
+        var cursor = 0
+        while cursor < order.count {
+            order.append(contentsOf: children[order[cursor]])
+            cursor += 1
+        }
+        return order.count == bones.count ? order : nil
     }
 
     private static func bindGeometry(_ model: ParsedModel) -> Geometry {
@@ -539,41 +596,23 @@ public enum PuppetSkinning {
                  texcoords: model.vertices.map(\.uv), indices: model.indices)
     }
 
-    private static func skinned(_ model: ParsedModel, layer: LayerSelection) throws -> Geometry? {
+    private static func skinned(_ model: ParsedModel, layers: [LayerSelection]) throws -> Geometry? {
         let boneCount = model.bones.count
-        guard boneCount > 0, model.vertices.contains(where: { !$0.boneIDs.isEmpty }) else { return nil }
-        // 绑定世界矩阵
-        var worldBind: [Mat4] = []
-        worldBind.reserveCapacity(boneCount)
-        for index in 0..<boneCount {
-            if let parent = model.bones[index].parent {
-                worldBind.append(worldBind[parent] * model.bones[index].localBind)
-            } else {
-                worldBind.append(model.bones[index].localBind)
+        guard boneCount > 0, model.vertices.contains(where: { !$0.boneIDs.isEmpty }),
+              let order = parentFirst(model.bones) else { return nil }
+        var worldBind = model.bones.map(\.localBind)
+        var worldAnim = worldBind
+        for layer in layers {
+            for (index, frame) in layer.animation.firstFrames.enumerated() {
+                guard let frame else { continue }
+                let frameMatrix = Mat4.trs(position: frame.position, angle: frame.angle, scale: frame.scale)
+                worldAnim[index] = Mat4.blend(worldBind[index], frameMatrix, t: layer.blend)
             }
         }
-        // t=0 → 第 0 帧
-        let frames = layer.animation.boneFrames
-        guard !frames.isEmpty else { return nil }
-        var localAnim: [Mat4] = []
-        localAnim.reserveCapacity(boneCount)
-        for index in 0..<boneCount {
-            let bind = model.bones[index].localBind
-            let frame: Frame? = (index < frames.count ? frames[index].first : nil)
-            guard let frame, layer.blend > 0 else {
-                localAnim.append(bind)
-                continue
-            }
-            let frameMatrix = Mat4.trs(position: frame.position, angle: frame.angle, scale: frame.scale)
-            localAnim.append(Mat4.blend(bind, frameMatrix, t: layer.blend))
-        }
-        var worldAnim: [Mat4] = []
-        worldAnim.reserveCapacity(boneCount)
-        for index in 0..<boneCount {
+        for index in order {
             if let parent = model.bones[index].parent {
-                worldAnim.append(worldAnim[parent] * localAnim[index])
-            } else {
-                worldAnim.append(localAnim[index])
+                worldBind[index] = worldBind[parent] * worldBind[index]
+                worldAnim[index] = worldAnim[parent] * worldAnim[index]
             }
         }
         var skins: [Mat4] = []

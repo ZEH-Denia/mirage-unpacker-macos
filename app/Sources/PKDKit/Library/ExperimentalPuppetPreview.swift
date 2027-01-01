@@ -545,17 +545,19 @@ public enum ExperimentalPuppetPreview {
         guard let size = values.fileSize, (128...50_000_000).contains(size) else { throw PreviewError.invalidModel }
         let data = try Data(contentsOf: model)
         guard data.count >= 128, data.count <= 50_000_000,
-              data.prefix(8) == Data("MDLV0023".utf8) || data.prefix(8) == Data("MDLV0021".utf8) else {
+              data.prefix(8) == Data("MDLV0023".utf8) || data.prefix(8) == Data("MDLV0022".utf8)
+                || data.prefix(8) == Data("MDLV0021".utf8) else {
             throw PreviewError.invalidModel
         }
         // 1) 骨骼 + 动画首帧姿态（保守：任何异常都回退到原始顶点）
         if !animationLayers.isEmpty,
            let posed = try? PuppetSkinning.pose(data: data, layers: animationLayers) {
             try rasterize(positions: posed.0.positions, texcoords: posed.0.texcoords,
-                          indices: posed.0.indices, image: image, context: ctx)
+                          indices: posed.0.indices, image: image, context: ctx,
+                          isolateTiles: data.prefix(8) == Data("MDLV0022".utf8))
             return posed.1.appliedAnimation != nil
         }
-        // 2) 回退：直接使用文件中的顶点位置
+        try Task.checkCancellation()
         guard let end = data[21...].firstIndex(of: 0) else { throw PreviewError.invalidModel }
         let offset = end + 29
         func u32(_ i: Int) throws -> Int {
@@ -567,7 +569,17 @@ public enum ExperimentalPuppetPreview {
             guard f.isFinite, abs(f) < 1_000_000 else { throw PreviewError.invalidModel }
             return CGFloat(f)
         }
-        guard try u32(offset) == 0x0180000f else { throw PreviewError.invalidModel }
+        // 2) 新增的 0022 和可变顶点步长按标志解析，静态绘制不依赖完整的骨骼/动画尾段。
+        if data.prefix(8) == Data("MDLV0022".utf8) || (try? u32(offset)) != 0x0180000f {
+            guard let mesh = try? PuppetSkinning.staticMesh(data: data) else {
+                try Task.checkCancellation()
+                throw PreviewError.invalidModel
+            }
+            try rasterize(positions: mesh.positions, texcoords: mesh.texcoords,
+                          indices: mesh.indices, image: image, context: ctx, isolateTiles: true)
+            return false
+        }
+        // 3) 已支持的 80 字节布局（包括早期省略计数的文件）沿用原绘制路径。
         let length = try u32(offset + 4)
         guard length > 0, length % 80 == 0, length <= data.count - offset - 12 else { throw PreviewError.invalidModel }
         let start = offset + 8, count = length / 80, indexOffset = start + length
@@ -597,15 +609,64 @@ public enum ExperimentalPuppetPreview {
         return false
     }
 
+    /// 图集里的独立矩形常紧挨着另一块。只对两个三角形共用对角线、四角落在
+    /// 整像素、且没有顶点与外部共享的 UV 岛裁源图。避免放大时滤波采到邻块。
+    private static func isolatedTile(_ image: CGImage, texcoords: [CGPoint], ids: ArraySlice<UInt16>,
+                                     uses: [Int]) -> (CGImage, CGRect)? {
+        let unique = Set(ids)
+        guard unique.count == 4, unique.allSatisfy({ Int($0) < uses.count }),
+              unique.reduce(0, { $0 + uses[Int($1)] }) == 6 else { return nil }
+        let shared = Set(ids.prefix(3)).intersection(ids.suffix(3))
+        guard shared.count == 2, let a = shared.first, let b = shared.first(where: { $0 != a }) else { return nil }
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        func point(_ id: UInt16) -> CGPoint {
+            CGPoint(x: texcoords[Int(id)].x * w, y: texcoords[Int(id)].y * h)
+        }
+        let first = point(a), last = point(b)
+        let left = min(first.x, last.x).rounded(), right = max(first.x, last.x).rounded()
+        let top = min(first.y, last.y).rounded(), bottom = max(first.y, last.y).rounded()
+        guard left >= 0, top >= 0, right <= w, bottom <= h, right > left, bottom > top,
+              right - left < w || bottom - top < h else { return nil }
+        var corners = Set<Int>()
+        for id in unique {
+            let p = point(id)
+            let x = p.x.rounded(), y = p.y.rounded()
+            guard abs(x - p.x) < 0.001, abs(y - p.y) < 0.001,
+                  x == left || x == right, y == top || y == bottom else { return nil }
+            corners.insert((x == left ? 0 : 1) + (y == top ? 0 : 2))
+        }
+        let source = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        guard corners.count == 4, let tile = image.cropping(to: source) else { return nil }
+        return (tile, CGRect(x: left, y: h - bottom, width: source.width, height: source.height))
+    }
+
     /// 逐三角形做仿射贴图；顶点位置/ UV 由调用方提供（原始或蒙皮后）。
     private static func rasterize(positions: [CGPoint], texcoords: [CGPoint], indices: [UInt16],
-                                  image: CGImage, context ctx: CGContext) throws {
+                                  image: CGImage, context ctx: CGContext, isolateTiles: Bool = false) throws {
         guard positions.count == texcoords.count, !indices.isEmpty,
               indices.count % 3 == 0 else { throw PreviewError.invalidModel }
         let imageRect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let width = CGFloat(image.width), height = CGFloat(image.height)
+        var uses = [Int]()
+        if isolateTiles {
+            uses = Array(repeating: 0, count: texcoords.count)
+            for id in indices {
+                guard Int(id) < uses.count else { throw PreviewError.invalidModel }
+                uses[Int(id)] += 1
+            }
+        }
+        var source = (image, imageRect)
+        var tileEnd = 0
         for index in stride(from: 0, to: indices.count, by: 3) {
             if index % 3000 == 0 { try Task.checkCancellation() }
+            if isolateTiles, index >= tileEnd {
+                source = (image, imageRect)
+                if index + 6 <= indices.count,
+                   let tile = isolatedTile(image, texcoords: texcoords, ids: indices[index..<(index+6)], uses: uses) {
+                    source = tile
+                    tileEnd = index + 6
+                }
+            }
             let ids = (0..<3).map { Int(indices[index + $0]) }
             guard ids.allSatisfy({ $0 >= 0 && $0 < positions.count }) else { throw PreviewError.invalidModel }
             let s = ids.map { CGPoint(x: texcoords[$0].x * width, y: (1 - texcoords[$0].y) * height) }
@@ -620,7 +681,7 @@ public enum ExperimentalPuppetPreview {
                                               tx: d[0].x-a*s[0].x-c*s[0].y, ty: d[0].y-b*s[0].x-e*s[0].y)
             ctx.saveGState()
             ctx.beginPath(); ctx.move(to: d[0]); ctx.addLine(to: d[1]); ctx.addLine(to: d[2]); ctx.closePath(); ctx.clip()
-            ctx.concatenate(transform); ctx.draw(image, in: imageRect); ctx.restoreGState()
+            ctx.concatenate(transform); ctx.draw(source.0, in: source.1); ctx.restoreGState()
         }
     }
     private enum PreviewError: LocalizedError {
