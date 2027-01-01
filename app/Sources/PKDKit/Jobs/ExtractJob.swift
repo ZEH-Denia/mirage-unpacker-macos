@@ -18,6 +18,20 @@ public enum JobState: Equatable, Sendable {
         }
     }
 
+    public var canCancel: Bool {
+        switch self {
+        case .queued, .inspecting, .running: return true
+        default: return false
+        }
+    }
+
+    public var canRetry: Bool {
+        switch self {
+        case .failed, .partial: return true
+        default: return false
+        }
+    }
+
     public var isRunning: Bool {
         switch self {
         case .inspecting, .running, .cancelling: return true
@@ -73,6 +87,10 @@ public final class ExtractJob: ObservableObject, Identifiable {
     public let id = UUID()
     public let item: WallpaperItem
     public internal(set) var request: ExtractRequest
+    /// 任务入队时用户选定的根目录。不能用后来修改的设置校验本次结果。
+    public internal(set) var capturedOutputRoot: URL?
+    var targetKey = ""
+    var previousImageNames: Set<String> = []
 
     @Published public var state: JobState = .queued
     @Published public var progress = ExtractProgress()

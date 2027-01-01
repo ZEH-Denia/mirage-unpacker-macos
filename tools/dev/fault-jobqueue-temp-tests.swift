@@ -45,6 +45,7 @@ struct JobQueueTempTests {
         guard let job = jobs.first else { check("enqueue", false); exit(1) }
 
         let firstDirectory = job.outputDirectory
+        check("captured root is the image destination", job.capturedOutputRoot == base.appendingPathComponent("images"))
         for _ in 0..<50 {
             if job.state.isTerminal { break }
             await sleep(0.1)
@@ -52,9 +53,20 @@ struct JobQueueTempTests {
         check("first attempt fails without engine", queue.failedCount == 1)
         check("failure releases temp lease", !FileManager.default.fileExists(atPath: firstDirectory.path))
 
+        check("failure and partial completion can be retried",
+              job.state.canRetry && JobState.partial(warningCount: 1).canRetry && !JobState.succeeded.canRetry)
         queue.engineURL = engine
         queue.retry(job.id)
 
+        queue.concurrency = 2
+        let pending = queue.enqueue(items: Array(repeating: item(pkg: pkg), count: 31), settings: settings,
+                                    imageExportDestination: base.appendingPathComponent("images"))
+        check("queued jobs can be cancelled and have no leases",
+              pending.count == 31 && pending.allSatisfy { $0.state == .queued && $0.state.canCancel && $0.temporaryOutput == nil })
+        check("one target has one active lease despite concurrency",
+              queue.activeCount == 1 && (try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path).count) == 1)
+        queue.cancel(pending[0].id)
+        check("cancel just one pending job", pending[0].state == .cancelled && pending[1].state == .queued)
         var waited = 0.0
         while waited < 5 {
             if let entries = try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path),
@@ -62,7 +74,7 @@ struct JobQueueTempTests {
                 let dirURL = tempRoot.appendingPathComponent(dir)
                 let marker = dirURL.appendingPathComponent(TemporaryOutputs.markerName)
                 let lock = dirURL.appendingPathComponent(TemporaryOutputs.lockName)
-                check("retry uses fresh temp directory", dirURL != firstDirectory && job.outputDirectory.path == dirURL.path)
+                check("retry uses fresh temp directory", job.outputDirectory != firstDirectory && job.outputDirectory.path == dirURL.appendingPathComponent("payload").path)
                 check("retried job has owner marker", FileManager.default.fileExists(atPath: marker.path))
                 check("retried job has lock file", FileManager.default.fileExists(atPath: lock.path))
                 let owner = (try? Data(contentsOf: marker)).flatMap { try? JSONDecoder().decode(TemporaryOutputs.Owner.self, from: $0) }
@@ -82,6 +94,30 @@ struct JobQueueTempTests {
         check("cancel terminal", job.state == .cancelled, "state \(job.state.label)")
         let residual = (try? FileManager.default.contentsOfDirectory(atPath: tempRoot.path)) ?? []
         check("cancel releases temp lease", residual.isEmpty, "residual \(residual)")
+        // 使用随仓库提供的合成场景与实际引擎，先阻挡目标目录再重试。
+        let fm = FileManager.default
+        let real = pkg.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("bin/repkg")
+        queue.engineURL = real
+        let images = base.appendingPathComponent("blocked")
+        let target = images.appendingPathComponent(OutputLayout.folderName(for: job.item, sceneImages: .parts))
+        do {
+            try fm.createDirectory(at: images, withIntermediateDirectories: true)
+            try Data("occupied".utf8).write(to: target)
+            let blocked = queue.enqueue(items: [job.item], settings: settings,
+                                        imageExportDestination: images, sceneImageContent: .parts)[0]
+            for _ in 0..<200 where !blocked.state.isTerminal { await sleep(0.05) }
+            let failed: Bool
+            if case .failed = blocked.state { failed = true } else { failed = false }
+            check("zero usable images is failure even after successful extraction",
+                  failed && blocked.report?.verdict.isSuccess == true && blocked.resultDirectory == nil)
+            try fm.removeItem(at: target)
+            queue.retry(blocked.id)
+            for _ in 0..<200 where !blocked.state.isTerminal { await sleep(0.05) }
+            check("retry saves both fixture textures", blocked.exportedImages?.files.count == 2)
+            check("private lease files excluded from images", (try? fm.contentsOfDirectory(atPath: target.path).count) == 2)
+        } catch {
+            check("blocked export fixture", false, error.localizedDescription)
+        }
         defaults.removePersistentDomain(forName: suite)
         if failures.isEmpty { print("ALL JOBQUEUE TEMP TESTS PASSED") }
         else { print("FAILURES: \(failures.joined(separator: ", "))"); exit(1) }

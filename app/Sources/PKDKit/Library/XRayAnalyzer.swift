@@ -67,9 +67,11 @@ public enum XRayAnalyzer {
 
         var layers: [XRayLayer] = []
         for object in objects {
+            if Task.isCancelled { break }
             guard let effects = object["effects"] as? [[String: Any]] else { continue }
 
             for effect in effects {
+                if Task.isCancelled { break }
                 guard let file = effect["file"] as? String,
                       file.lowercased().contains("xray") else { continue }
 
@@ -142,6 +144,7 @@ public enum XRayLabeler {
         var renamed: Set<String> = []
 
         for layer in layers {
+            if Task.isCancelled { break }
             if let base = layer.baseTexture, renamed.insert(base).inserted {
                 if let name = labelTexture(base, suffix: cleanSuffix, in: directory, summary: &summary) {
                     summary.cleanFiles.append(name)
@@ -149,6 +152,7 @@ public enum XRayLabeler {
             }
 
             for texture in layer.xrayTextures where texture != layer.baseTexture {
+                if Task.isCancelled { break }
                 guard renamed.insert(texture).inserted else { continue }
                 if let name = labelTexture(texture, suffix: xraySuffix, in: directory, summary: &summary) {
                     summary.xrayFiles.append(name)

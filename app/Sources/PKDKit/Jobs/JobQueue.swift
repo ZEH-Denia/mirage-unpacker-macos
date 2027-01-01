@@ -24,6 +24,9 @@ public final class JobQueue: ObservableObject {
     /// 本实例标识；用于区分同 PID 的旧实例临时目录。
     public let instanceID = UUID()
     private var temporaryLeases: [UUID: TemporaryOutputs.Lease] = [:]
+    private var activeTargets: Set<String> = []
+    private var xrayTasks: [UUID: Task<XRayLabelSummary, Never>] = [:]
+    private var imageWriteTasks: [UUID: Task<ImageExportResult, Never>] = [:]
     private var ticker: Timer?
     private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded(originalImage: URL?), failed(String) }
     private var previewTasks: [UUID: Task<PreviewResult, Never>] = [:]
@@ -47,6 +50,8 @@ public final class JobQueue: ObservableObject {
                         imageExportDestination: URL? = nil,
                         sceneImageContent: SceneImageContent? = nil) -> [ExtractJob] {
         var created: [ExtractJob] = []
+        let root = imageExportDestination ?? settings.outputRoot
+        let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
 
         for item in items where item.isExtractable {
             guard let request = settings.makeRequest(for: item) else { continue }
@@ -56,8 +61,10 @@ public final class JobQueue: ObservableObject {
                 job.imageExportDestination = destination
                 job.imageConflictPolicy = settings.imageConflictPolicy
                 job.sceneImageContent = sceneImageContent ?? settings.sceneImageContent
-                prepareTemporaryOutput(for: job)
             }
+            job.capturedOutputRoot = root
+            let folder = (job.imageExportDirectory ?? job.outputDirectory).lastPathComponent
+            job.targetKey = canonicalRoot.appendingPathComponent(folder).path.lowercased()
             jobs.append(job)
             created.append(job)
         }
@@ -67,7 +74,7 @@ public final class JobQueue: ObservableObject {
     }
 
     public func cancel(_ jobID: UUID) {
-        guard let job = jobs.first(where: { $0.id == jobID }), !job.state.isTerminal else { return }
+        guard let job = jobs.first(where: { $0.id == jobID }), job.state.canCancel else { return }
         objectWillChange.send()
         if job.state == .queued {
             job.state = .cancelled
@@ -78,7 +85,9 @@ public final class JobQueue: ObservableObject {
         }
         job.state = .cancelling
         previewTasks[jobID]?.cancel()
+        xrayTasks[jobID]?.cancel()
         imagePreparationTasks[jobID]?.cancel()
+        imageWriteTasks[jobID]?.cancel()
         let session = job.session
         Task {
             await session?.cancel()
@@ -98,9 +107,14 @@ public final class JobQueue: ObservableObject {
         job.report = nil
         job.warnings = []
         job.xray = XRayLabelSummary()
+        if let previous = job.exportedImages {
+            job.previousImageNames.formUnion(previous.files)
+            job.previousImageNames.formUnion(previous.skippedFiles)
+        }
         job.exportedImages = nil
         job.endedAt = nil
-        if job.imageExportDestination != nil { prepareTemporaryOutput(for: job) }
+        job.startedAt = nil
+        job.temporaryOutput = nil
         job.state = .queued
         pump()
     }
@@ -111,7 +125,8 @@ public final class JobQueue: ObservableObject {
         guard let lease = TemporaryOutputs.makeLease(root: temporaryRoot, jobID: UUID(), instanceID: instanceID) else { return }
         temporaryLeases[job.id] = lease
         job.temporaryOutput = lease.directory
-        job.request.outputDirectory = lease.directory
+        // 标记与锁不能出现在解包结果里，也不能被计作有效产物。
+        job.request.outputDirectory = lease.directory.appendingPathComponent("payload", isDirectory: true)
     }
 
     public func retryAllFailed() {
@@ -132,13 +147,16 @@ public final class JobQueue: ObservableObject {
 
     private func pump() {
         while activeCount < concurrency,
-              let next = jobs.first(where: { $0.state == .queued }) {
+              let next = jobs.first(where: { $0.state == .queued && !activeTargets.contains($0.targetKey) }) {
             run(next)
         }
     }
 
     private func run(_ job: ExtractJob) {
+        // 从归属快照到完成登记，全程独占同一目标；其他目录仍可并行。
+        activeTargets.insert(job.targetKey)
         activeCount += 1
+        if job.imageExportDestination != nil { prepareTemporaryOutput(for: job) }
         job.state = .inspecting
         job.startedAt = Date()
         onStarted?(job)
@@ -148,6 +166,7 @@ public final class JobQueue: ObservableObject {
             guard let self else { return }
             await self.execute(job)
             self.onFinished?(job)
+            self.activeTargets.remove(job.targetKey)
             self.activeCount -= 1
             self.stopTickerIfIdle()
             self.pump()
@@ -189,13 +208,24 @@ public final class JobQueue: ObservableObject {
             kind: .marker
         )
 
-        // 磁盘预检（不足只警告，不中止）
+        // 估算值仅作预警，复制前按单文件实际大小复核。
+        let imageExport = job.imageExportDestination != nil
         let estimate = DiskSpace.estimateOutputBytes(
             pkgSize: job.item.pkgSize,
-            convertsTextures: job.request.convertTextures
+            convertsTextures: imageExport || job.request.convertTextures
         )
-        if let available = DiskSpace.availableBytes(at: job.request.outputDirectory), available < estimate {
-            let text = "警告：预计需要 \(ByteCountFormatter.string(fromByteCount: estimate, countStyle: .file))，"
+        let work = job.request.outputDirectory
+        let destination = job.imageExportDestination
+        let checks = await Task.detached {
+            DiskSpace.checks(estimate: estimate, work: work, destination: destination)
+        }.value
+        guard job.state != .cancelling else {
+            finishCancellation(job, message: "磁盘预检时已取消")
+            return
+        }
+        for check in checks {
+            guard let available = check.available, available < check.required else { continue }
+            let text = "警告：\(check.label)预计需要 \(ByteCountFormatter.string(fromByteCount: check.required, countStyle: .file))，"
                 + "剩余 \(ByteCountFormatter.string(fromByteCount: available, countStyle: .file))"
             job.warnings.append(text)
             logSink.append(jobID: jobID, text: text, kind: .warning)
@@ -223,7 +253,6 @@ public final class JobQueue: ObservableObject {
                 logSink.append(jobID: jobID, text: "读取包信息失败：\(error.message)", kind: .warning)
             }
         }
-        let imageExport = job.imageExportDestination != nil
         let mayContainScene = expected.map {
             let assessment = ExportAssessment(info: $0)
             return assessment.hasSceneDescription || [.model, .layered].contains(assessment.kind)
@@ -231,8 +260,8 @@ public final class JobQueue: ObservableObject {
         let needsSceneCheck = imageExport && job.sceneImageContent != .parts &&
             (job.sceneImageContent == .complete || mayContainScene)
         var extractionRequest = job.request
-        if imageExport { extractionRequest.copyProjectFiles = false }
-        if needsSceneCheck || (imageExport && job.sceneImageContent == .parts) {
+        if imageExport {
+            extractionRequest.copyProjectFiles = false
             extractionRequest.flatten = false
             extractionRequest.convertTextures = true
         }
@@ -324,13 +353,22 @@ public final class JobQueue: ObservableObject {
 
             // 渲染使用场景 JSON 中的原始纹理文件名，完成后再分离和重命名 X-Ray 图片。
             if report.verdict.isSuccess, job.sceneImageContent != .complete {
-                let layers = XRayAnalyzer.analyze(outputDirectory: job.request.outputDirectory)
-                let summary = XRayLabeler.label(layers, in: job.request.outputDirectory)
+                let task = Task.detached(priority: .userInitiated) {
+                    let layers = XRayAnalyzer.analyze(outputDirectory: work)
+                    return XRayLabeler.label(layers, in: work)
+                }
+                xrayTasks[jobID] = task
+                let summary = await task.value
+                xrayTasks[jobID] = nil
+                if job.state == .cancelling {
+                    finishCancellation(job, message: "分离 X-Ray 时已取消")
+                    return
+                }
                 job.xray = summary
-                if !layers.isEmpty {
+                if !summary.layers.isEmpty {
                     logSink.append(
                         jobID: jobID,
-                        text: "X-Ray 图层已分离：\(summary.shortDescription ?? "已识别 \(layers.count) 处")",
+                        text: "X-Ray 图层已分离：\(summary.shortDescription ?? "已识别 \(summary.layers.count) 处")",
                         kind: .marker
                     )
                     if job.imageExportDestination == nil {
@@ -346,7 +384,7 @@ public final class JobQueue: ObservableObject {
                 }
             }
 
-            var completeExportFailure: String?
+            var exportFailure: String?
             if report.verdict.isSuccess, let directory = job.imageExportDirectory {
                 let workDirectory = job.request.outputDirectory
                 let xray = job.xray
@@ -365,15 +403,31 @@ public final class JobQueue: ObservableObject {
                     return
                 }
 
-                // 目标写入与完成回调连续运行，保持归属登记先于同目录的下一次写入。
                 let folderName = directory.lastPathComponent
-                let result = ImageExporter.write(
-                    prepared,
-                    to: directory.deletingLastPathComponent(),
-                    folderName: folderName,
-                    conflictPolicy: job.imageConflictPolicy
-                )
+                let policy = job.imageConflictPolicy
+                let previous = job.previousImageNames
+                let writer = Task.detached(priority: .userInitiated) {
+                    ImageExporter.write(prepared, to: directory.deletingLastPathComponent(),
+                                        folderName: folderName, conflictPolicy: policy,
+                                        previousNames: previous, isCancelled: { Task.isCancelled })
+                }
+                imageWriteTasks[jobID] = writer
+                let result = await writer.value
+                imageWriteTasks[jobID] = nil
                 job.exportedImages = result
+                if job.state == .cancelling {
+                    if result.files.isEmpty {
+                        finishCancellation(job, message: "写入图片时已取消")
+                        return
+                    }
+                    // 已提交的图片不能回滚或遗失归属。保留结果并允许重试尚未完成的部分。
+                    let message = "已停止导出，保留已写入的 \(result.files.count) 张图片"
+                    job.warnings.append(message)
+                    job.state = .partial(warningCount: job.warnings.count)
+                    job.endedAt = Date()
+                    logSink.append(jobID: jobID, text: message, kind: .warning)
+                    return
+                }
 
                 if result.isEmpty {
                     let warning: String
@@ -384,7 +438,7 @@ public final class JobQueue: ObservableObject {
                     } else {
                         warning = "未找到可导出的图片"
                     }
-                    if job.sceneImageContent == .complete { completeExportFailure = warning }
+                    exportFailure = warning
                     if !job.warnings.contains(warning) {
                         job.warnings.append(warning)
                         logSink.append(jobID: jobID, text: "警告：\(warning)", kind: .warning)
@@ -405,16 +459,14 @@ public final class JobQueue: ObservableObject {
 
             switch report.verdict {
             case .success, .partialSuccess:
-                if let completeExportFailure {
-                    job.state = .failed(completeExportFailure)
+                if let exportFailure {
+                    job.state = .failed(exportFailure)
                 } else if case .partialSuccess = report.verdict {
                     job.state = .partial(warningCount: max(
                         report.warnings.count + report.missingEntries.count,
                         job.warnings.count
                     ))
                 } else if previewIncomplete || !xrayWarnings.isEmpty {
-                    job.state = .partial(warningCount: max(1, job.warnings.count))
-                } else if job.imageExportDestination != nil && (job.exportedImages?.isEmpty ?? true) {
                     job.state = .partial(warningCount: max(1, job.warnings.count))
                 } else if job.imageExportDestination != nil,
                           let exported = job.exportedImages,
@@ -433,7 +485,7 @@ public final class JobQueue: ObservableObject {
             logSink.append(
                 jobID: jobID,
                 text: "结束：\(job.state.label) · 解包文件 \(report.outputFileCount) 个 · \(job.durationText)",
-                kind: report.verdict.isSuccess ? .marker : .stderr
+                kind: report.verdict.isSuccess && exportFailure == nil ? .marker : .stderr
             )
             return
         }
@@ -518,6 +570,10 @@ public final class JobQueue: ObservableObject {
     /// 退出时同步终止所有子进程（否则残留 repkg 会继续写 GB 级文件）。
     public func terminateAllChildren() {
         for job in jobs where job.state.isRunning {
+            previewTasks[job.id]?.cancel()
+            xrayTasks[job.id]?.cancel()
+            imagePreparationTasks[job.id]?.cancel()
+            imageWriteTasks[job.id]?.cancel()
             job.session?.cancelImmediately()
         }
     }

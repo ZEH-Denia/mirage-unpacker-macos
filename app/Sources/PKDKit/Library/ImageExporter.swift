@@ -109,10 +109,12 @@ public enum ImageExporter {
                       to root: URL,
                       folderName: String,
                       conflictPolicy: ImageConflictPolicy,
-                      fileManager: FileManager = .default) -> ImageExportResult {
+                      fileManager: FileManager = .default,
+                      previousNames: Set<String> = [],
+                      isCancelled: () -> Bool = { false }) -> ImageExportResult {
         let directory = root.appendingPathComponent(folderName, isDirectory: true)
         var result = ImageExportResult(directory: directory, failures: prepared.failures)
-        guard !prepared.sources.isEmpty else { return result }
+        guard !isCancelled(), !prepared.sources.isEmpty else { return result }
 
         do {
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -129,15 +131,26 @@ public enum ImageExporter {
         }
         var reservedNames: Set<String> = []
         var firstUnreservedSuffix: [NameRun: Int] = [:]
+        // 重试时仅复用上次实际完成、逻辑类型相同且内容未改变的文件。
+        var reused = false
         func conflictsOnDisk(_ name: String, for source: Source) -> Bool {
             let target = directory.appendingPathComponent(name)
             guard let attributes = try? fileManager.attributesOfItem(atPath: target.path) else { return false }
+            if previousNames.contains(name),
+               attributes[.type] as? FileAttributeType == .typeRegular,
+               ExportedImage.scenePreviewStatus(at: target) == source.isScenePreview,
+               fileManager.contentsEqual(atPath: source.url.path, andPath: target.path) {
+                reused = true
+                return false
+            }
             if conflictPolicy == .keepBoth { return true }
             guard attributes[.type] as? FileAttributeType == .typeRegular,
                   let isScenePreview = ExportedImage.scenePreviewStatus(at: target) else { return false }
             return isScenePreview != source.isScenePreview
         }
         for source in prepared.sources {
+            if isCancelled() { break }
+            reused = false
             let ext = source.url.pathExtension.lowercased()
             let baseName = "\(source.role).\(ext)"
             func name(for suffix: Int) -> String {
@@ -148,10 +161,12 @@ public enum ImageExporter {
             var fileName: String
             // 跳过本批已预留的连续名称，磁盘上的同名文件仍需重新检查。
             while true {
+                if isCancelled() { return result }
                 let run = NameRun(baseName: baseName, start: suffix)
                 suffix = firstUnreservedSuffix[run] ?? suffix
                 fileName = name(for: suffix)
                 while reservedNames.contains(reservationKey(fileName)) {
+                    if isCancelled() { return result }
                     suffix += 1
                     fileName = name(for: suffix)
                 }
@@ -163,6 +178,10 @@ public enum ImageExporter {
                 suffix += 1
             }
             reservedNames.insert(reservationKey(fileName))
+            if reused {
+                result.skippedFiles.append(fileName)
+                continue
+            }
             let target = directory.appendingPathComponent(fileName)
             let existing = try? fileManager.attributesOfItem(atPath: target.path)
             if let existing, conflictPolicy != .keepBoth {
@@ -175,10 +194,21 @@ public enum ImageExporter {
                     continue
                 }
             }
+            // 临时盘与目标盘可能不同。跳过项不占空间，覆盖时仍要为原子替换预留副本。
+            if let size = try? source.url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               let free = DiskSpace.availableBytes(at: directory), Int64(size) > free {
+                result.failures.append("图片目标盘空间不足，未写入 \(fileName)")
+                continue
+            }
+            if isCancelled() { break }
             let staging = directory.appendingPathComponent(".pkd-export-\(UUID().uuidString)")
 
             do {
                 try fileManager.copyItem(at: source.url, to: staging)
+                if isCancelled() {
+                    try fileManager.removeItem(at: staging)
+                    break
+                }
                 if source.isScenePreview { ExportedImage.markScenePreview(at: staging) }
             } catch {
                 result.failures.append("\(source.url.lastPathComponent)：\(error.localizedDescription)")
