@@ -1,0 +1,303 @@
+import Foundation
+import ImageIO
+
+/// 只读预览使用自己的工作区，不改名、不登记历史，也不在正式输出根中写文件。
+public final class PackagePreview: @unchecked Sendable {
+    public struct Asset: Identifiable, Sendable {
+        public enum Kind: String, Sendable { case image, original }
+        public let kind: Kind
+        public let path: String
+        public let bytes: Int64
+        public let image: ExportedImage?
+        public let frames: Int
+        public let role: String
+        public var id: String { kind.rawValue + ":" + path }
+        public var detail: String {
+            if let image { return image.detail + (frames > 1 ? " · \(frames) 帧" : "") }
+            let ext = (path as NSString).pathExtension.uppercased()
+            return (ext.isEmpty ? "原始文件" : ext) + " · " + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        }
+    }
+
+    public struct Pair: Identifiable, Sendable {
+        public let id = UUID()
+        public let name: String
+        public let normal: URL
+        public let xray: URL
+    }
+
+    public let images: [Asset]
+    public let originals: [Asset]
+    public let pairs: [Pair]
+    public let layerCount: Int
+    public let sceneSummary: String
+    public let warnings: [String]
+
+    // 构造后不再修改，预览与每次原文件提取使用不同租约。保存任务完成前持有该实例。
+    private let lease: TemporaryOutputs.Lease
+    private let engine: URL
+    private let package: URL
+    private let fingerprint: PackageInfoCache.Fingerprint
+    private let info: PkgInfo
+    private let title: String
+
+    private init(lease: TemporaryOutputs.Lease, engine: URL, package: URL,
+                 fingerprint: PackageInfoCache.Fingerprint, info: PkgInfo, title: String,
+                 images: [Asset], pairs: [Pair], layerCount: Int, summary: String, warnings: [String]) {
+        self.lease = lease
+        self.engine = engine
+        self.package = package
+        self.fingerprint = fingerprint
+        self.info = info
+        self.title = title
+        self.images = images
+        self.pairs = pairs
+        self.layerCount = layerCount
+        self.sceneSummary = summary
+        self.warnings = warnings
+        self.originals = info.entries.map {
+            Asset(kind: .original, path: $0.path, bytes: $0.size, image: nil, frames: 0, role: "包内原件")
+        }
+    }
+
+    deinit {
+        let cleanup = lease
+        DispatchQueue.global(qos: .utility).async { cleanup.release() }
+    }
+
+    struct Failure: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+    }
+
+    public static func open(item: WallpaperItem, engineURL: URL?,
+                            temporaryBase: URL = FileManager.default.temporaryDirectory,
+                            onStage: @escaping @Sendable (String) -> Void = { _ in }) async throws -> PackagePreview {
+        try Task.checkCancellation()
+        guard let engineURL else { throw Failure("找不到内置解包引擎，请检查应用是否完整。") }
+        guard let package = item.pkgURL, let identity = PackageInfoCache.fingerprint(for: package) else {
+            throw Failure("壁纸包不可用，请检查素材库是否在线。")
+        }
+        let temp = try makeLease(root: TemporaryOutputs.root(base: temporaryBase))
+        var handedOff = false
+        defer { if !handedOff { temp.release() } }
+        let work = temp.directory.appendingPathComponent("preview", isDirectory: true)
+        let session = RepkgSession(executable: engineURL,
+                                   packageInfoCache: PackageInfoCache(directory: temp.directory.appendingPathComponent("index")))
+        let result = try await withTaskCancellationHandler {
+            onStage("读取包内目录…")
+            let info: PkgInfo
+            switch await session.info(for: package) {
+            case .failure(let error): throw Failure(error.message)
+            case .success(let value): info = value
+            }
+            try Task.checkCancellation()
+            guard !info.entries.isEmpty else { throw Failure("这个包中没有可预览的条目。") }
+            guard Set(info.entries.map(\.path)).count == info.entries.count else {
+                throw Failure("包内有重复路径，无法准确选取文件。")
+            }
+            try checkSpace(at: work, bytes: DiskSpace.estimateOutputBytes(pkgSize: identity.size, convertsTextures: true))
+            onStage("在临时目录中解码纹理…")
+            let request = ExtractRequest(input: package, outputDirectory: work, copyProjectFiles: false)
+            let report = await session.extract(request, expected: info)
+            try Task.checkCancellation()
+            guard report.verdict.isSuccess else { throw Failure(report.failureMessage) }
+            guard identity == PackageInfoCache.fingerprint(for: package) else { throw Failure("壁纸包已变化，请重新预览。") }
+            var warnings = report.warnings
+            let layers = XRayAnalyzer.analyze(outputDirectory: work)
+            let root = work.standardizedFileURL.resolvingSymlinksInPath()
+            var sceneURL: URL?
+            var summary = "未找到可合成的场景图层"
+            let renderedURL = root.appendingPathComponent(ExperimentalPuppetPreview.outputName)
+            if FileManager.default.fileExists(atPath: root.appendingPathComponent("scene.json").path),
+               !FileManager.default.fileExists(atPath: renderedURL.path) {
+                onStage("合成静态场景…")
+                do {
+                    let outcome = try ExperimentalPuppetPreview.renderDetailed(in: root, flattenSingleLayerAlpha: true)
+                    if outcome.rendered {
+                        sceneURL = renderedURL
+                        summary = outcome.report.summary
+                    } else if let original = outcome.originalImage {
+                        sceneURL = original.resolvingSymlinksInPath()
+                        summary = "单层场景，直接显示原图"
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    summary = "整图不可用，仍可查看素材"
+                    warnings.append(error.localizedDescription)
+                }
+            }
+            try Task.checkCancellation()
+            onStage("读取图片尺寸与 X-Ray 图层…")
+            let files = try ExportedImage.scan(directory: root)
+            let paths = Dictionary(files.map { (String($0.url.path.dropFirst(root.path.count + 1)), $0.url) },
+                                   uniquingKeysWith: { first, _ in first })
+            let pairs = matchPairs(layers: layers, paths: paths)
+            let normals = Set(pairs.map(\.normal))
+            let xrays = Set(pairs.map(\.xray))
+            var images = [Asset]()
+            for file in files {
+                try Task.checkCancellation()
+                let path = String(file.url.path.dropFirst(root.path.count + 1))
+                let frames = frameCount(file.url)
+                let role: String
+                if sceneURL?.path == file.url.path { role = "场景整图" }
+                else if xrays.contains(file.url) { role = "X-Ray 层" }
+                else if normals.contains(file.url) { role = "正常层" }
+                else if frames > 1 { role = "动画纹理" }
+                else { role = "素材图片" }
+                let asset = Asset(kind: .image, path: path, bytes: file.bytes, image: file, frames: frames, role: role)
+                if sceneURL?.path == file.url.path { images.insert(asset, at: 0) } else { images.append(asset) }
+            }
+            if !layers.isEmpty && pairs.isEmpty { warnings.append("发现 X-Ray 效果，无法匹配完整的图片对。") }
+            return PackagePreview(lease: temp, engine: engineURL, package: package, fingerprint: identity, info: info,
+                                  title: item.title, images: images, pairs: pairs, layerCount: layers.count,
+                                  summary: summary, warnings: warnings)
+        } onCancel: { session.cancelImmediately() }
+        handedOff = true
+        return result
+    }
+
+    private static func makeLease(root: URL) throws -> TemporaryOutputs.Lease {
+        guard let lease = TemporaryOutputs.makeLease(root: root, jobID: UUID(), instanceID: UUID()) else {
+            throw Failure("无法创建预览临时目录。")
+        }
+        return lease
+    }
+
+    private static func checkSpace(at directory: URL, bytes: Int64) throws {
+        guard let space = DiskSpace.availableBytes(at: directory), space < bytes else { return }
+        throw Failure("磁盘可用空间不足，预计需要 \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))。")
+    }
+
+    private static func frameCount(_ url: URL) -> Int {
+        guard ["gif", "webp", "png"].contains(url.pathExtension.lowercased()),
+              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else { return 1 }
+        return CGImageSourceGetCount(source)
+    }
+
+    private static func matchPairs(layers: [XRayLayer], paths: [String: URL]) -> [Pair] {
+        func match(_ name: String) -> URL? {
+            let path = name.replacingOccurrences(of: "\\", with: "/")
+            for prefix in path.hasPrefix("materials/") ? [""] : ["", "materials/"] {
+                let base = prefix + path
+                if let file = paths[base] { return file }
+                let stem = base.lowercased().hasSuffix(".tex") ? String(base.dropLast(4)) : base
+                for ext in ["png", "jpg", "jpeg", "webp", "gif"] {
+                    if let file = paths[stem + "." + ext] { return file }
+                }
+            }
+            return nil
+        }
+        var pairs = [Pair]()
+        for layer in layers {
+            guard let name = layer.baseTexture, let base = match(name) else { continue }
+            for texture in layer.xrayTextures {
+                guard let overlay = match(texture), overlay != base else { continue }
+                pairs.append(Pair(name: layer.objectName, normal: base, xray: overlay))
+            }
+        }
+        return pairs
+    }
+}
+
+extension PackagePreview {
+    /// 在大文件内部也响应取消，已经写入的片段仅存在于本次暂存目录。
+    private func copyLargeFile(_ source: URL, to target: URL, bytes: Int64) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        try Data().write(to: target, options: .withoutOverwriting)
+        let output = try FileHandle(forWritingTo: target)
+        defer { try? output.close() }
+        var written: Int64 = 0
+        while let data = try input.read(upToCount: 1024 * 1024), !data.isEmpty {
+            try Task.checkCancellation()
+            try output.write(contentsOf: data)
+            written += Int64(data.count)
+        }
+        guard written == bytes else { throw Failure("文件长度变化，保存已中止。") }
+        try output.synchronize()
+    }
+
+    /// 先在目标卷的独立目录准备整批，全部成功后一次性改名提交。取消或失败不改动已有结果。
+    public func save(ids: Set<String>, to destination: URL) async throws -> URL {
+        try Task.checkCancellation()
+        defer { withExtendedLifetime(self) {} }
+        let selected = (images + originals).filter { ids.contains($0.id) }
+        guard !selected.isEmpty, selected.count == ids.count else { throw Failure("请选择本次预览中的文件。") }
+        let fm = FileManager.default
+        let directory = destination.standardizedFileURL.resolvingSymlinksInPath()
+        guard try directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+            throw Failure("请选择一个文件夹作为保存位置。")
+        }
+        let tempRoot = lease.directory.deletingLastPathComponent()
+        guard !StoragePathSafety.isSameOrAncestor(StorageScanner.canonicalPath(tempRoot), of: directory.path) else {
+            throw Failure("保存位置不能是预览缓存目录。")
+        }
+
+        // 保留原始二进制内容，尤其是 TEX。仅当用户选中原文件时才进行无转换的独立读取。
+        var rawLease: TemporaryOutputs.Lease?
+        defer { rawLease?.release() }
+        var rawRoot: URL?
+        if selected.contains(where: { $0.kind == .original }) {
+            guard PackageInfoCache.fingerprint(for: package) == fingerprint else { throw Failure("壁纸包已变化，请重新预览。") }
+            let scratch = try Self.makeLease(root: tempRoot)
+            rawLease = scratch
+            let raw = scratch.directory.appendingPathComponent("original", isDirectory: true)
+            try Self.checkSpace(at: raw, bytes: DiskSpace.estimateOutputBytes(pkgSize: fingerprint.size, convertsTextures: false))
+            let session = RepkgSession(executable: engine)
+            let request = ExtractRequest(input: package, outputDirectory: raw, convertTextures: false, copyProjectFiles: false)
+            let report = await withTaskCancellationHandler {
+                await session.extract(request, expected: info)
+            } onCancel: { session.cancelImmediately() }
+            try Task.checkCancellation()
+            guard report.verdict.isSuccess else { throw Failure(report.failureMessage) }
+            guard PackageInfoCache.fingerprint(for: package) == fingerprint else { throw Failure("壁纸包已变化，请重新预览。") }
+            rawRoot = raw
+        }
+
+        let requestedBytes = selected.reduce(Int64(0)) { total, asset in
+            total + min(max(0, asset.bytes), Int64.max - total)
+        }
+        try Self.checkSpace(at: directory, bytes: requestedBytes)
+        let staging = directory.appendingPathComponent(".pkd-preview-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        var published = false
+        defer { if !published { try? fm.removeItem(at: staging) } }
+        let converted = lease.directory.appendingPathComponent("preview", isDirectory: true)
+        for asset in selected {
+            try Task.checkCancellation()
+            let sourceRoot = asset.kind == .image ? converted : rawRoot
+            let folder = asset.kind == .image ? "图片" : "原始文件"
+            guard let sourceRoot, let source = safePackageRelativeURL(asset.path, in: sourceRoot),
+                  let target = safePackageRelativeURL(folder + "/" + asset.path, in: staging),
+                  let attributes = try? fm.attributesOfItem(atPath: source.path),
+                  attributes[.type] as? FileAttributeType == .typeRegular,
+                  (attributes[.size] as? NSNumber)?.int64Value == asset.bytes else {
+                throw Failure("找不到完整的文件：\(asset.path)")
+            }
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if asset.bytes < 16 * 1024 * 1024 {
+                try fm.copyItem(at: source, to: target)
+            } else {
+                try copyLargeFile(source, to: target, bytes: asset.bytes)
+            }
+        }
+
+        var base = OutputLayout.sanitize(title)
+        while base.utf8.count > 210 { base.removeLast() }
+        if base.isEmpty { base = "壁纸" }
+        for index in 1...10_000 {
+            try Task.checkCancellation()
+            let name = base + "（选取）" + (index == 1 ? "" : " (\(index))")
+            let target = directory.appendingPathComponent(name, isDirectory: true)
+            if fm.fileExists(atPath: target.path) { continue }
+            do {
+                try fm.moveItem(at: staging, to: target)
+                published = true
+                return target
+            } catch CocoaError.fileWriteFileExists { continue }
+        }
+        throw Failure("同名文件夹过多，请选择其他保存位置。")
+    }
+}
