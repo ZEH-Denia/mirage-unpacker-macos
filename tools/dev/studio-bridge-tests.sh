@@ -16,4 +16,3 @@ mkdir -p "$OUT/profile"
 touch "$OUT/profile/.pkd-test"
 HOME="$OUT/profile" CFFIXED_USER_HOME="$OUT/profile" PKD_REPKG_PATH="$ROOT/tools/bin/repkg" \
   "$OUT/PKDTests" "$OUT/profile" "$INDEX" "$ROOT/tools/testdata/test_scene.pkg"
-
