@@ -123,6 +123,37 @@ func runPackagePreviewTests() async throws {
         try requirePreview(composite.pairs.first?.normal.lastPathComponent == "normal.png" &&
                            composite.pairs.first?.xray.lastPathComponent == "alternate.png", "X-Ray 图层配对错误")
 
+        // Compare actual saved files with queued exports, not just the size shown in the preview.
+        let qualityFolder = root.appendingPathComponent("quality")
+        try fm.createDirectory(at: qualityFolder, withIntermediateDirectories: true)
+        let sceneItem = LibraryScanner().makeItem(folder: scene)
+        let suite = "pkd.package-preview.size.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { throw PreviewTestError("缺少隔离设置") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(defaults: defaults)
+        let jobs = JobQueue(engineURL: engine, log: LogSink(logDirectory: root.appendingPathComponent("logs")), temporaryBase: stage)
+        for quality in SceneRenderQuality.allCases {
+            let panel = try await PackagePreview.open(item: sceneItem, engineURL: engine, quality: quality, temporaryBase: stage)
+            guard let whole = panel.images.first(where: { $0.role == "场景整图" }) else {
+                throw PreviewTestError("预览缺少整图")
+            }
+            let saved = try await panel.save(ids: [whole.id], to: qualityFolder)
+            let output = saved.appendingPathComponent("图片").appendingPathComponent(whole.path)
+            jobs.sceneQuality = quality
+            let batchRoot = qualityFolder.appendingPathComponent(quality.rawValue)
+            let created = jobs.enqueue(items: [sceneItem], settings: settings, imageExportDestination: batchRoot, sceneImageContent: .complete)
+            guard let job = created.first else { throw PreviewTestError("整图入队失败") }
+            for _ in 0..<400 where jobs.activeCount > 0 { try await Task.sleep(nanoseconds: 50_000_000) }
+            guard let result = job.exportedImages, let name = result.sceneFilename else {
+                jobs.terminateAllChildren()
+                throw PreviewTestError("未找到队列整图")
+            }
+            let expected = quality == .high ? (400, 320) : (100, 80)
+            try requirePreview(whole.image?.width == expected.0 && whole.image?.height == expected.1, "\(quality.title) 尺寸不符合预期")
+            try requirePreview(try Data(contentsOf: output) == Data(contentsOf: result.directory.appendingPathComponent(name)),
+                               "\(quality.title) 预览勾选保存与队列输出不一致")
+        }
+
         try Data("changed".utf8).write(to: pkg, options: .atomic)
         var rejected = false
         do { _ = try await preview.save(ids: [original.id], to: destination) } catch { rejected = true }

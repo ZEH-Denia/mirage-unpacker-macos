@@ -64,7 +64,8 @@ private actor PreviewFrames {
 struct PackagePreviewImage: View {
     let url: URL
     let frames: Int
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var reduceMotion = false
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var image: CGImage?
     @State private var frameIndex = 0
     @State private var playing = false
@@ -94,8 +95,8 @@ struct PackagePreviewImage: View {
                 }
             }
         }
-        .onAppear { playing = frames > 1 && !reduceMotion }
-        .onChange(of: reduceMotion) { _, reduce in if reduce { playing = false } }
+        .onAppear { playing = frames > 1 && !reduceMotion && !systemReduceMotion }
+        .onChange(of: reduceMotion || systemReduceMotion) { _, reduce in if reduce { playing = false } }
         .task(id: playing) {
             let stream = PreviewFrames(url: url)
             var index = frameIndex

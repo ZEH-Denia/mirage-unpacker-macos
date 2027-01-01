@@ -53,6 +53,7 @@ struct ExportGallery: View {
     let request: ExportGalleryRequest
     let onClose: () -> Void
     @StateObject private var gallery = GalleryModel()
+    @State private var pixelImage: ExportedImage?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,9 +67,11 @@ struct ExportGallery: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text("\(gallery.images.count) 张图片")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(PKD.Palette.secondary)
+                if gallery.images.count > 1 {
+                    Text("\(gallery.images.count) 张图片")
+                        .font(.callout.monospacedDigit())
+                        .foregroundStyle(PKD.Palette.secondary)
+                }
                 Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([gallery.selection ?? request.directory]) }
             }
             .pkdPillButton()
@@ -84,43 +87,50 @@ struct ExportGallery: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 HStack(spacing: PKD.Space.s) {
-                    List(selection: $gallery.selection) {
-                        ForEach(gallery.images) { image in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(image.url.lastPathComponent).lineLimit(2)
-                                Text(image.role).font(.caption).foregroundStyle(PKD.Palette.secondary)
-                            }.tag(image.id).padding(.vertical, 3)
+                    if gallery.images.count > 1 {
+                        List(selection: $gallery.selection) {
+                            ForEach(gallery.images) { image in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(image.url.lastPathComponent).lineLimit(2).truncationMode(.middle).help(image.url.lastPathComponent)
+                                    Text(image.role).font(.callout).foregroundStyle(PKD.Palette.secondary)
+                                }.tag(image.id).padding(.vertical, 3)
+                            }
                         }
+                        .listStyle(.inset)
+                        .scrollContentBackground(.hidden)
+                        .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
+                        .pkdWorkspacePanel()
+                        .frame(width: 210)
                     }
-                    .listStyle(.inset)
-                    .scrollContentBackground(.hidden)
-                    .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
-                    .pkdWorkspacePanel()
-                    .frame(width: 210)
-
                     VStack(spacing: PKD.Space.xs) {
                         preview
                             .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.card))
 
                         if let selected = gallery.selected {
-                            Text(selected.detail).font(.caption.monospacedDigit()).foregroundStyle(PKD.Palette.secondary)
+                            Text(selected.detail).font(.callout.monospacedDigit()).foregroundStyle(PKD.Palette.secondary)
                             if selected.isScenePreview {
-                                Text("默认静态姿态；可能未包含其他图层、时钟及动态效果。")
+                                Text("整图为静态画面，部分动态效果已省略。")
                                     .font(.caption).foregroundStyle(PKD.Palette.secondary)
                             }
                         }
                         HStack {
-                            Button { gallery.step(-1) } label: { Image(systemName: "chevron.left") }
-                                .accessibilityLabel("上一张").keyboardShortcut(.leftArrow, modifiers: [])
-                                .disabled(gallery.selection == gallery.images.first?.id)
-                            Button { gallery.step(1) } label: { Image(systemName: "chevron.right") }
-                                .accessibilityLabel("下一张").keyboardShortcut(.rightArrow, modifiers: [])
-                                .disabled(gallery.selection == gallery.images.last?.id)
+                            if gallery.images.count > 1 {
+                                Button { gallery.step(-1) } label: { Image(systemName: "chevron.left") }
+                                    .accessibilityLabel("上一张").keyboardShortcut(.leftArrow, modifiers: [])
+                                    .disabled(gallery.selection == gallery.images.first?.id)
+                                Button { gallery.step(1) } label: { Image(systemName: "chevron.right") }
+                                    .accessibilityLabel("下一张").keyboardShortcut(.rightArrow, modifiers: [])
+                                    .disabled(gallery.selection == gallery.images.last?.id)
+                            }
                             Spacer()
-                            Text("预览缩放").font(.caption)
+                            Text("预览缩放").font(.callout)
                             Slider(value: $gallery.zoom, in: 0.5...3).frame(width: 110)
                                 .accessibilityLabel("预览缩放")
+                                .accessibilityValue(gallery.zoom == 1 ? "适应窗口" : String(format: "适应窗口的 %.2f 倍", gallery.zoom))
                             Button("适应窗口") { gallery.zoom = 1 }
+                            Button("原图 1:1") { pixelImage = gallery.selected }
+                                .disabled(gallery.selected == nil)
+                                .help("直接读取原文件，按屏幕像素查看")
                         }
                         .pkdPillButton()
                         .controlSize(.small)
@@ -133,6 +143,10 @@ struct ExportGallery: View {
         }
         .frame(minWidth: 720, idealWidth: 900, minHeight: 480, idealHeight: 620)
         .background { PKDCanvas().ignoresSafeArea() }
+        .sheet(item: $pixelImage) { selected in
+            GalleryPixelView(file: selected.url, directory: request.directory) { pixelImage = nil }
+                .frame(idealWidth: 840, idealHeight: 550)
+        }
         .task(id: request.id) { await gallery.load(request.directory) }
         .task(id: gallery.selection) { await gallery.decode() }
     }

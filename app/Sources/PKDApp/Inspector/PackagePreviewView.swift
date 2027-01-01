@@ -8,6 +8,8 @@ struct PackagePreviewView: View {
     let item: WallpaperItem
     let engineURL: URL?
     var cleanStaticLayers = true
+    var quality: SceneRenderQuality = .high
+    var reduceMotion = false
     var xrayComparison: ((URL, URL) -> AnyView)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -114,11 +116,15 @@ struct PackagePreviewView: View {
         }.fixedSize()
     }
 
-    private func workspace(_ preview: PackagePreview) -> some View {
+    private func visibleRows(_ preview: PackagePreview) -> [PackagePreview.Asset] {
         let items = originals ? preview.originals : preview.images
-        let rows = query.isEmpty ? items : items.filter {
+        return query.isEmpty ? items : items.filter {
             $0.path.localizedCaseInsensitiveContains(query) || $0.role.localizedCaseInsensitiveContains(query)
         }
+    }
+
+    private func workspace(_ preview: PackagePreview) -> some View {
+        let rows = visibleRows(preview)
         let visibleIDs = Set(rows.map(\.id))
         let allSelected = visibleIDs.isSubset(of: selected)
         let active = rows.first { $0.id == focus } ?? rows.first
@@ -134,10 +140,17 @@ struct PackagePreviewView: View {
                 }
                 TextField("搜索文件名或图层", text: $query)
                     .textFieldStyle(.roundedBorder)
+                    .onChange(of: query) { _, _ in
+                        let filtered = visibleRows(preview)
+                        if !filtered.contains(where: { $0.id == focus }) { focus = filtered.first?.id }
+                    }
+                Text("点文件查看预览，勾选后才会保存。")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 HStack {
                     Text("\(rows.count) 项").foregroundStyle(.secondary)
                     Spacer()
-                    Button(allSelected && !rows.isEmpty ? "取消选择当前列表" : "全选当前列表") {
+                    Button(allSelected && !rows.isEmpty ? "取消本列表勾选" : "全选当前列表") {
                         if allSelected { selected.subtract(visibleIDs) } else { selected.formUnion(visibleIDs) }
                     }.disabled(rows.isEmpty || saving != nil).controlSize(.small)
                 }
@@ -154,10 +167,10 @@ struct PackagePreviewView: View {
                                 .frame(width: 52, height: 42).accessibilityHidden(true)
                         }
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(asset.path).lineLimit(1).truncationMode(.middle)
+                            Text(asset.path).lineLimit(2).truncationMode(.middle)
                             Text(asset.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             if asset.image != nil {
-                                Text(asset.role).font(.caption2).foregroundStyle(.secondary)
+                                Text(asset.role).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }.padding(.vertical, 3).tag(asset.id).help(asset.path)
@@ -170,17 +183,17 @@ struct PackagePreviewView: View {
             VStack(spacing: 12) {
                 if let active {
                     if let image = active.image {
-                        PackagePreviewImage(url: image.url, frames: active.frames).id(active.id)
+                        PackagePreviewImage(url: image.url, frames: active.frames, reduceMotion: reduceMotion).id(active.id)
                     } else {
                         ContentUnavailableView("包内原始文件", systemImage: "doc", description:
-                            Text("选中后按包内目录保存，不对原始文件进行转换。"))
+                            Text("勾选后按包内目录保存，保留文件原有格式。"))
                     }
                     Text(active.path).font(.headline).textSelection(.enabled).lineLimit(2).truncationMode(.middle)
                     Text("\(active.role) · \(active.detail)").foregroundStyle(.secondary)
-                    Divider()
-                    Text(preview.sceneSummary).font(.callout).foregroundStyle(.secondary)
-                        .lineLimit(3).help(preview.sceneSummary)
-                    if preview.sceneURL != nil {
+                    if active.role == "场景整图" {
+                        Divider()
+                        Text(preview.sceneSummary).font(.callout).foregroundStyle(.secondary)
+                            .lineLimit(3).help(preview.sceneSummary)
                         comparisonLine(preview.comparison)
                     }
                 } else {
@@ -208,24 +221,37 @@ struct PackagePreviewView: View {
 
     private func footer(_ preview: PackagePreview) -> some View {
         let raw = preview.originals.filter { selected.contains($0.id) }.count
-        return HStack(spacing: 12) {
-            Text("已选 \(selected.count - raw) 张图片，\(raw) 个原始文件").monospacedDigit()
-            if !selected.isEmpty {
-                Button("清空选择") { selected.removeAll() }.disabled(saving != nil)
-            }
-            Spacer()
-            if saving != nil {
-                ProgressView().controlSize(.small)
-                Text("正在保存…")
-                Button("取消保存") { saving?.cancel() }
-            } else {
-                if let saved {
-                    Button("查看已保存文件夹") { NSWorkspace.shared.open(saved) }
+        let visible = Set(visibleRows(preview).map(\.id))
+        let hiddenCount = selected.subtracting(visible).count
+        return VStack(alignment: .leading, spacing: 10) {
+            if hiddenCount > 0 {
+                HStack {
+                    Label("还有 \(hiddenCount) 项不在当前列表，也将一起保存。", systemImage: "eye.slash")
+                        .font(.callout)
+                    Spacer()
+                    Button("仅保留当前列表的勾选") { selected.formIntersection(visible) }
+                        .disabled(saving != nil)
                 }
-                Button("保存所选文件…", systemImage: "square.and.arrow.down") { showingFolder = true }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(selected.isEmpty)
-                    .help("在所选位置新建文件夹，保留包内目录和已有文件。")
+            }
+            HStack(spacing: 12) {
+                Text("已勾选 \(selected.count - raw) 张图片，\(raw) 个原始文件").monospacedDigit()
+                if !selected.isEmpty {
+                    Button("清空勾选") { selected.removeAll() }.disabled(saving != nil)
+                }
+                Spacer()
+                if saving != nil {
+                    ProgressView().controlSize(.small)
+                    Text("正在保存…")
+                    Button("取消保存") { saving?.cancel() }
+                } else {
+                    if let saved {
+                        Button("查看已保存文件夹") { NSWorkspace.shared.open(saved) }
+                    }
+                    Button(selected.isEmpty ? "保存勾选文件…" : "保存 \(selected.count) 项…", systemImage: "square.and.arrow.down") { showingFolder = true }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selected.isEmpty)
+                        .help("在所选位置新建文件夹，保留包内目录和已有文件。")
+                }
             }
         }.padding()
     }
@@ -233,7 +259,7 @@ struct PackagePreviewView: View {
     @MainActor private func open() async {
         let current = attempt
         do {
-            let result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers) { message in
+            let result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers, quality: quality) { message in
                 Task { @MainActor in
                     if attempt == current && preview == nil { stage = message }
                 }

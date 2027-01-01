@@ -78,6 +78,7 @@ public final class PackagePreview: @unchecked Sendable {
     }
 
     public static func open(item: WallpaperItem, engineURL: URL?, cleanStaticLayers: Bool = true,
+                            quality: SceneRenderQuality = .high,
                             temporaryBase: URL = FileManager.default.temporaryDirectory,
                             onStage: @escaping @Sendable (String) -> Void = { _ in }) async throws -> PackagePreview {
         try Task.checkCancellation()
@@ -116,16 +117,20 @@ public final class PackagePreview: @unchecked Sendable {
             var sceneURL: URL?
             var summary = "未找到可合成的场景图层"
             let renderedURL = root.appendingPathComponent(ExperimentalPuppetPreview.outputName)
-            if !FileManager.default.fileExists(atPath: renderedURL.path) {
+            if let (still, details) = ImageExporter.soleStill(in: root, expected: report.verdict == .success ? info : nil,
+                                                               quality: quality) {
+                sceneURL = still
+                summary = details.summary
+            } else if !FileManager.default.fileExists(atPath: renderedURL.path) {
                 onStage("合成静态场景…")
                 do {
-                    let outcome = try ExperimentalPuppetPreview.renderDetailed(in: root, flattenSingleLayerAlpha: true, cleanStaticLayers: cleanStaticLayers)
+                    let outcome = try ExperimentalPuppetPreview.renderDetailed(in: root, flattenSingleLayerAlpha: true, quality: quality, cleanStaticLayers: cleanStaticLayers)
                     if outcome.rendered {
                         sceneURL = renderedURL
                         summary = outcome.report.summary
                     } else if let original = outcome.originalImage {
                         sceneURL = original.resolvingSymlinksInPath()
-                        summary = "单层场景，直接显示原图"
+                        summary = outcome.report.summary
                     }
                 } catch {
                     try Task.checkCancellation()

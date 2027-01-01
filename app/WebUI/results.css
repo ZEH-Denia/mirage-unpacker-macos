@@ -26,8 +26,9 @@
   font-size: 1.125rem;
   font-weight: 650;
 }
-.results-heading p { margin: 2px 0 0; color: var(--muted); font-size: 0.6875rem; font-variant-numeric: tabular-nums; }
+.results-heading p { margin: 2px 0 0; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; }
 .results-layout { display: grid; grid-template-columns: minmax(138px, 24%) minmax(0, 1fr); min-height: 0; }
+.results-layout.single-image { grid-template-columns: minmax(0, 1fr); }
 .results-list { min-width: 0; min-height: 0; padding: 8px; overflow: auto; border-right: 1px solid var(--line); }
 .results-list ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .results-list button {
@@ -48,10 +49,10 @@
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   font-weight: 635;
 }
-.results-list button span { color: var(--muted); font-size: 0.6875rem; }
+.results-list button span { color: var(--muted); font-size: 0.75rem; }
 
 .results-preview { display: grid; grid-template-rows: minmax(0, 1fr) auto auto; min-width: 0; min-height: 0; }
 .result-viewport {
@@ -82,7 +83,7 @@
   padding: 7px 15px;
   color: var(--muted);
   text-align: center;
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-variant-numeric: tabular-nums;
 }
 .results-toolbar {
@@ -98,11 +99,11 @@
   display: flex;
   align-items: end;
   gap: 7px;
-  width: min(44%, 235px);
+  width: min(36%, 210px);
   min-width: 135px;
   margin-inline-start: auto;
   color: var(--muted);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 .results-zoom > :first-child { flex: 1; min-width: 0; }
 .results-zoom output { min-width: 36px; padding-bottom: 3px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -132,7 +133,7 @@
 .reference-details.inspector { display: flex; flex-direction: column; }
 .reference-details.inspector h2 { margin-block: 0 12px; }
 .reference-details.inspector [role="radiogroup"] + h2 { margin-top: 11px; }
-.reference-inspector-note { margin: 12px 0 0; color: var(--muted); font-size: 0.6875rem; line-height: 1.55; }
+.reference-inspector-note { margin: 12px 0 0; color: var(--muted); font-size: 0.75rem; line-height: 1.55; }
 .reference-log-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px 8px; }
 .reference-log {
   flex: 1;
@@ -144,6 +145,6 @@
   color: var(--ink);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: 11px/1.5 ui-monospace, SFMono-Regular, monospace;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, monospace;
   user-select: text;
 }

@@ -62,7 +62,7 @@ final class ReferenceResults: ObservableObject {
         decodeTask?.cancel()
     }
 
-    func handle(action: String, payload: [String: Any]) -> Bool {
+    func handle(action: String, payload: [String: Any], presenter: NSWindow? = nil) -> Bool {
         switch action {
         case "gallerySelect":
             if let index = payload["index"] as? Int { select(index) }
@@ -70,6 +70,10 @@ final class ReferenceResults: ObservableObject {
             if let index = snapshot.selectedIndex { select(index - 1) }
         case "galleryNext":
             if let index = snapshot.selectedIndex { select(index + 1) }
+        case "galleryPixels":
+            guard let presenter, let index = snapshot.selectedIndex, images.indices.contains(index),
+                  payload["index"] as? Int == index else { return true }
+            GalleryPixelView.present(file: images[index].url, directory: root, in: presenter)
         case "galleryReveal":
             let selected = snapshot.selectedIndex.flatMap { images.indices.contains($0) ? images[$0].url : nil }
             NSWorkspace.shared.activateFileViewerSelecting([selected.flatMap(validatedURL) ?? root])

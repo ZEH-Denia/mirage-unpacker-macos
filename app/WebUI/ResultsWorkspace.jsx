@@ -67,7 +67,8 @@ export function ResultsWorkspace({ state, send }) {
   const items = state?.items ?? []
   const index = state?.selectedIndex
   const selected = items[index]
-  const canStep = !!selected
+  const multiple = items.length > 1
+  const canStep = multiple && !!selected
   const loading = state?.loading ?? true
 
   useEffect(() => { workspace.current?.focus({ preventScroll: true }) }, [])
@@ -107,7 +108,7 @@ export function ResultsWorkspace({ state, send }) {
         aria-label="关闭结果预览" onClick={() => send("galleryClose")}/>
       <div className="results-heading">
         <h1>{state?.title ?? "导出结果"}</h1>
-        <p>{items.length} 张图片</p>
+        {multiple && <p>第 {index == null ? 1 : index + 1} 张，共 {items.length} 张</p>}
       </div>
       <GlassButton size="sm" icon={<Icon name="folder"/>} onClick={() => send("galleryReveal")}>在 Finder 中显示</GlassButton>
     </header>
@@ -119,8 +120,8 @@ export function ResultsWorkspace({ state, send }) {
         {!loading && <p>{state?.error ?? "文件可能已移动、删除或未成功导出。"}</p>}
       </section>
     ) : (
-      <div className="results-layout">
-        <nav className="results-list" aria-label="导出图片" ref={list}>
+      <div className={multiple ? "results-layout" : "results-layout single-image"}>
+        {multiple && <nav className="results-list" aria-label="导出图片" ref={list}>
           <ul>
             {items.map((item, i) => <li key={i}>
               <button aria-current={i === index ? "true" : undefined} tabIndex={i === index ? 0 : -1}
@@ -129,27 +130,29 @@ export function ResultsWorkspace({ state, send }) {
               </button>
             </li>)}
           </ul>
-        </nav>
+        </nav>}
         <section className="results-preview">
           <ResultImage preview={state.preview} name={selected?.name} zoom={zoom} decoding={state.decoding}/>
           <div className="results-preview-information">
             {selected && <p>{selected.detail}</p>}
-            {selected?.isScenePreview && <p>默认静态姿态；可能未包含其他图层、时钟及动态效果。</p>}
+            {selected?.isScenePreview && <p>整图为静态画面，部分动态效果已省略。</p>}
           </div>
           <footer className="results-toolbar">
-            <GlassButtonGroup size="sm" material="clear" aria-label="图片导航">
+            {multiple && <GlassButtonGroup size="sm" material="clear" aria-label="图片导航">
               <GlassButtonGroupItem aria-label="上一张" disabled={!index}
                 onClick={() => send("galleryPrevious")}><Icon name="left"/></GlassButtonGroupItem>
               <GlassButtonGroupItem aria-label="下一张" disabled={index === items.length - 1}
                 onClick={() => send("galleryNext")}><Icon name="right"/></GlassButtonGroupItem>
-            </GlassButtonGroup>
+            </GlassButtonGroup>}
             <div className="results-zoom" style={{ "--zoom-position": `${(zoom - 50) / 2.5}%` }}>
               <RangeSlider label="预览缩放" size="sm" min={50} max={300} value={zoom}
                 color={getComputedStyle(document.documentElement).getPropertyValue("--action-blue").trim()}
                 showValue={false} onChange={setZoom}/>
-              <output aria-label="缩放比例">{zoom}%</output>
+              <output aria-label="相对适应窗口的缩放倍数" title="相对适应窗口的缩放倍数">{zoom === 100 ? "适应" : `×${Number((zoom / 100).toFixed(2))}`}</output>
             </div>
             <GlassButton size="sm" onClick={() => setZoom(100)}>适应窗口</GlassButton>
+            <GlassButton size="sm" disabled={!selected} title="直接读取原文件，按屏幕像素查看"
+              onClick={() => send("galleryPixels", { index })}>原图 1:1</GlassButton>
           </footer>
         </section>
       </div>
@@ -203,7 +206,7 @@ export function DetailsWorkspace({ item, state, send }) {
         <h3>{item.title}</h3>
         <dl>
           <div><dt>素材类型</dt><dd>{item.kind}</dd></div>
-          {item.subtitle && <div><dt>文件大小</dt><dd>{item.subtitle}</dd></div>}
+          {item.sizeText && <div><dt>文件大小</dt><dd>{item.sizeText}</dd></div>}
           <div><dt>导出记录</dt><dd>{item.resultLabel ?? "无"}</dd></div>
           {item.xray && <div><dt>X-Ray</dt><dd>包含</dd></div>}
         </dl>
