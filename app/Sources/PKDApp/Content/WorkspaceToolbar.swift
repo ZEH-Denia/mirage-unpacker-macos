@@ -36,8 +36,9 @@ struct WorkspaceToolbar: ToolbarContent {
                     Button("刷新素材库") { model.refresh() }.disabled(model.isScanning)
                     Button("管理素材库…") { model.openLibraryManagement() }
                 } label: {
-                    Label("显示方式", systemImage: appearance.showThumbnails ? "square.grid.2x2" : "list.bullet")
+                    menuIcon("显示方式", symbol: appearance.showThumbnails ? "square.grid.2x2" : "list.bullet")
                 }
+                .accessibilityLabel("显示方式")
                 .help("切换网格或列表、调整缩略图大小")
             }
             ToolbarItem(placement: .automatic) {
@@ -62,8 +63,9 @@ struct WorkspaceToolbar: ToolbarContent {
                         Button("清除筛选") { model.clearLibraryFilters() }
                     }
                 } label: {
-                    Label("排序与筛选", systemImage: filtering ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
+                    menuIcon("排序与筛选", symbol: filtering ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
                 }
+                .accessibilityLabel("排序与筛选")
                 .help(filtering ? "已应用筛选条件" : "排序与筛选")
             }
             ToolbarItem(placement: .automatic) {
@@ -101,6 +103,19 @@ struct WorkspaceToolbar: ToolbarContent {
                 }
                 .disabled(model.isScanningStorage)
                 .help("重新扫描存储空间 (⌘R)")
+            }
+        }
+    }
+
+    // AppKit uses the symbol description for native menu buttons.
+    private func menuIcon(_ title: String, symbol: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
+                Image(nsImage: icon)
+            } else {
+                Image(systemName: symbol)
             }
         }
     }

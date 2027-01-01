@@ -136,8 +136,18 @@ private struct PreviewStage: View {
         } else {
             ToolbarItem(placement: .navigation) { previewTitle }
         }
-        ToolbarItem(placement: .principal) {
-            NativeZoomControls(zoom: zoom, compact: compact, sliderWidth: width < 1020 ? 72 : 110)
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible, placement: .automatic)
+        }
+        ToolbarItemGroup(placement: .automatic) {
+            if compact {
+                NativeZoomControls(zoom: zoom, compact: true)
+            } else {
+                NativeZoomButtons(zoom: zoom, sliderWidth: width < 1020 ? 72 : 110)
+            }
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.flexible, placement: .automatic)
         }
         if width >= 760 {
             ToolbarItem(placement: .primaryAction) { favoriteButton.labelStyle(.iconOnly) }

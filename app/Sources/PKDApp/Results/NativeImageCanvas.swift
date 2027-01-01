@@ -115,6 +115,36 @@ final class NativeImageZoom: ObservableObject {
 
 /// A shared native zoom cluster. It moves into a menu instead of competing for space
 /// with navigation and export in small windows.
+/// Expose each button individually so AppKit doesn't assign the first button's
+/// accessibility description to the entire toolbar item.
+struct NativeZoomButtons: View {
+    @ObservedObject var zoom: NativeImageZoom
+    let sliderWidth: CGFloat
+
+    var body: some View {
+        Group {
+            Button { zoom.adjust(0.8) } label: { Label("缩小", systemImage: "minus.magnifyingglass") }
+                .labelStyle(.iconOnly).accessibilityLabel("缩小").help("缩小").accessibilityIdentifier("preview.zoomOut")
+            Slider(value: Binding(get: { zoom.sliderPosition }, set: zoom.scrub), in: 0...1)
+                .controlSize(.small)
+                .frame(width: sliderWidth)
+                .accessibilityLabel("图片缩放")
+                .accessibilityValue(zoom.description)
+                .help(zoom.description)
+            Button { zoom.adjust(1.25) } label: { Label("放大", systemImage: "plus.magnifyingglass") }
+                .labelStyle(.iconOnly).accessibilityLabel("放大").help("放大").accessibilityIdentifier("preview.zoomIn")
+            Button("适应窗口") { zoom.fit() }.accessibilityLabel("适应窗口").help("完整显示图片")
+                .accessibilityIdentifier("preview.fit")
+            Button("1:1") { zoom.actualSize() }
+                .font(.body.monospacedDigit()).accessibilityLabel("原图 1:1")
+                .accessibilityIdentifier("preview.actualSize")
+                .disabled(zoom.pixels?.reduced == true)
+                .help(zoom.pixels?.reduced == true ? "图片过大，无法安全载入原图" : "按屏幕像素显示原始文件")
+        }
+        .disabled(zoom.pixels == nil)
+    }
+}
+
 struct NativeZoomControls: View {
     @ObservedObject var zoom: NativeImageZoom
     var compact = false
@@ -137,26 +167,7 @@ struct NativeZoomControls: View {
                 .accessibilityIdentifier("preview.zoom")
             } else {
                 HStack(spacing: 9) {
-                    HStack(spacing: 5) {
-                        Button { zoom.adjust(0.8) } label: { Label("缩小", systemImage: "minus.magnifyingglass") }
-                            .help("缩小").accessibilityIdentifier("preview.zoomOut")
-                        Slider(value: Binding(get: { zoom.sliderPosition }, set: zoom.scrub), in: 0...1)
-                            .controlSize(.small)
-                            .frame(width: sliderWidth)
-                            .accessibilityLabel("图片缩放")
-                            .accessibilityValue(zoom.description)
-                            .help(zoom.description)
-                        Button { zoom.adjust(1.25) } label: { Label("放大", systemImage: "plus.magnifyingglass") }
-                            .help("放大").accessibilityIdentifier("preview.zoomIn")
-                    }.buttonStyle(.plain).labelStyle(.iconOnly)
-                    Divider().frame(height: 16)
-                    Button("适应窗口") { zoom.fit() }.help("完整显示图片")
-                        .accessibilityIdentifier("preview.fit")
-                    Button("1:1") { zoom.actualSize() }
-                        .font(.body.monospacedDigit()).accessibilityLabel("原图 1:1")
-                        .accessibilityIdentifier("preview.actualSize")
-                        .disabled(zoom.pixels?.reduced == true)
-                        .help(zoom.pixels?.reduced == true ? "图片过大，无法安全载入原图" : "按屏幕像素显示原始文件")
+                    NativeZoomButtons(zoom: zoom, sliderWidth: sliderWidth)
                 }.fixedSize()
             }
         }
