@@ -26,6 +26,8 @@ struct QueueCheckpoint: Codable {
         let flatten: Bool
         let extensions: [String]?
         let wasRunning: Bool
+        // 可选字段保证先前格式的未完成任务仍能解码。
+        let previousImageNames: Set<String>?
 
         @MainActor
         init?(_ job: ExtractJob) {
@@ -49,6 +51,7 @@ struct QueueCheckpoint: Codable {
             flatten = job.request.flatten
             extensions = job.request.onlyExtensions
             wasRunning = job.isResumed || job.state.isRunning
+            previousImageNames = job.previousImageNames.isEmpty ? nil : job.previousImageNames
         }
 
         @MainActor
@@ -82,6 +85,7 @@ struct QueueCheckpoint: Codable {
             job.batchRules = rules
             job.batchOutputs = outputs
             job.isResumed = wasRunning
+            job.previousImageNames = previousImageNames ?? []
             if let content {
                 job.imageExportDestination = destination
                 job.sceneImageContent = content

@@ -720,5 +720,6 @@ public final class JobQueue: ObservableObject {
             imageWriteTasks[job.id]?.cancel()
             job.session?.cancelImmediately()
         }
+        ImageExporter.waitForPendingCommits()
     }
 }

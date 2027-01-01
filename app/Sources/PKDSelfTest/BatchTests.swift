@@ -7,6 +7,19 @@ private struct BatchTestFailure: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
+private final class CommitBarrierFileManager: FileManager, @unchecked Sendable {
+    let backupCreated = DispatchSemaphore(value: 0)
+    let allowCommit = DispatchSemaphore(value: 0)
+
+    override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        try super.moveItem(at: srcURL, to: dstURL)
+        if dstURL.lastPathComponent.hasPrefix(".pkd-backup-") {
+            backupCreated.signal()
+            _ = allowCommit.wait(timeout: .now() + 3)
+        }
+    }
+}
+
 @MainActor
 func runBatchTests() async throws {
     let fm = FileManager.default
@@ -111,6 +124,54 @@ func runBatchTests() async throws {
     try expect(recovered.state == .succeeded && recovered.exportedImages?.duplicateCount == 2,
                "跨重启跨任务去重")
     try expect(!fm.fileExists(atPath: checkpoint.path), "完成后清空断点")
+    // 正常退出必须等待“已有文件移至备份”与“新文件就位”之间的短提交区结束。
+    let manager = CommitBarrierFileManager()
+    let oneSource = base.appendingPathComponent("one-source")
+    let commitFolder = root.appendingPathComponent("commit")
+    try fm.createDirectory(at: oneSource, withIntermediateDirectories: true)
+    try fm.createDirectory(at: commitFolder, withIntermediateDirectories: true)
+    let target = commitFolder.appendingPathComponent("tiny.png")
+    let replacement = oneSource.appendingPathComponent("tiny.png")
+    try fm.copyItem(at: sources.appendingPathComponent("tiny.png"), to: replacement)
+    try Data("original".utf8).write(to: target)
+    let worker = Task.detached {
+        ImageExporter.export(from: oneSource, to: root, folderName: "commit", xray: XRayLabelSummary(),
+                             conflictPolicy: .overwrite, fileManager: manager)
+    }
+    let exposed = await Task.detached { manager.backupCreated.wait(timeout: .now() + 3) == .success }.value
+    let quitting = queue()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { manager.allowCommit.signal() }
+    quitting.terminateAllChildren()
+    let targetReadyAtExit = fm.contentsEqual(atPath: target.path, andPath: replacement.path)
+    let completed = await worker.value
+    try expect(exposed && targetReadyAtExit && completed.files == ["tiny.png"], "正常退出应等待覆盖提交或回滚")
+
+    // 部分成功后，重试尚在排队时退出。重启只能再写入缺失的那一张。
+    let retry = queue()
+    let retryRoot = base.appendingPathComponent("retry")
+    try fm.createDirectory(at: retryRoot, withIntermediateDirectories: true)
+    settings.imageConflictPolicy = .keepBoth
+    let pending = retry.enqueue(items: [items[0]], settings: settings, imageExportDestination: retryRoot,
+                                sceneImageContent: .parts)[0]
+    try await waitIdle(retry)
+    guard var previous = pending.exportedImages, previous.files.count == 2 else {
+        throw BatchTestFailure("无法准备部分完成重试")
+    }
+    let missing = previous.files.removeLast()
+    try fm.removeItem(at: previous.directory.appendingPathComponent(missing))
+    pending.exportedImages = previous
+    pending.state = .partial(warningCount: 1)
+    retry.pause()
+    retry.retry(pending.id)
+    retry.terminateAllChildren()
+    let next = queue()
+    next.restoreInterrupted()
+    try await waitIdle(next)
+    next.flushRecovery()
+    let recoveredImages = next.jobs.first?.exportedImages
+    try expect(recoveredImages?.files == [missing] && recoveredImages?.skippedFiles == previous.files,
+               "排队重试恢复时不可重复写入已成功的图片")
+
     let empty = queue()
     empty.batchRules = BatchRules(only4K: true)
     let skipped = empty.enqueue(items: [items[0]], settings: settings, imageExportDestination: root, sceneImageContent: .parts)[0]

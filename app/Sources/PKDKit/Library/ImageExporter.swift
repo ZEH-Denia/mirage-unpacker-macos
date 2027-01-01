@@ -65,6 +65,14 @@ public struct ImageExportResult: Sendable, Equatable {
 /// 没有 X-Ray 的壁纸会保留原文件名（如 `贴图.png`）。
 /// 重复导出按指定规则处理；API 默认覆盖以兼容既有调用，界面默认保留两份。
 public enum ImageExporter {
+    // 复制仍可并行；只锁定目标改名、提交和失败回滚这段不能被正常退出打断的操作。
+    private static let commitLock = NSLock()
+
+    static func waitForPendingCommits() {
+        commitLock.lock()
+        commitLock.unlock()
+    }
+
     private static let imageExtensions: Set<String> = ["jpg", "jpeg", "png", "gif", "webp"]
 
     public static func export(from workDirectory: URL,
@@ -282,6 +290,13 @@ public enum ImageExporter {
                 continue
             }
 
+            commitLock.lock()
+            defer { commitLock.unlock() }
+            // 等待锁时可能已收到退出或取消请求，此时旧目标仍完整。
+            if isCancelled() {
+                try? fileManager.removeItem(at: staging)
+                break
+            }
             var backup: URL?
             do {
                 if conflictPolicy == .overwrite, existing != nil {
