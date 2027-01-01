@@ -4,6 +4,12 @@ import PKDKit
 /// The library can publish progress several times a second. Keep thumbnail, hover
 /// and accessibility state local; a card never subscribes to the queue or AppModel.
 struct WallpaperCard: View {
+    struct QuickExport {
+        let mode: String
+        let isQueued: () -> Bool
+        let perform: () -> Void
+    }
+
     let item: WallpaperItem
     let isSelected: Bool
     let isExtracted: Bool
@@ -17,6 +23,7 @@ struct WallpaperCard: View {
     let onTap: () -> Void
     let onPreview: () -> Void
     let onFavorite: () -> Void
+    let quickExport: QuickExport?
 
     @EnvironmentObject private var appearance: AppearanceSettings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -35,10 +42,8 @@ struct WallpaperCard: View {
     var body: some View {
         Group {
             if showThumbnail { gridCell }
-            else { listRow }
+            else { selectable(listRow) }
         }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
         // The favorite is a sibling of the tap gesture, not an action inside a
         // selection button. Clicking the heart must not toggle multi-selection.
         .overlay(alignment: showThumbnail ? .topLeading : .trailing) {
@@ -55,6 +60,11 @@ struct WallpaperCard: View {
         .accessibilityAction(.default, onTap)
         .accessibilityAction(named: Text(isFavorite ? "取消收藏" : "收藏"), onFavorite)
         .accessibilityAction(named: Text("预览壁纸"), onPreview)
+        .accessibilityActions {
+            if let quickExport {
+                Button("导出当前壁纸，\(quickExport.mode)", action: quickExport.perform)
+            }
+        }
         .task(id: ImageRequest(source: showThumbnail ? item.previewURL : nil,
                                pixels: maxPixel, revision: revision), priority: .utility) {
             await loadThumbnail()
@@ -67,51 +77,69 @@ struct WallpaperCard: View {
         }
     }
 
+    // Keep accessory buttons outside the tap gesture so they never replace
+    // the selection or turn a second click into a package preview.
+    private func selectable<Content: View>(_ content: Content) -> some View {
+        content.contentShape(Rectangle()).onTapGesture(perform: onTap)
+    }
+
     private var gridCell: some View {
-        VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.52))
-                .aspectRatio(16.0/9.0, contentMode: .fit)
-                .overlay {
-                    if let image {
-                        Image(decorative: image, scale: 1)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFill()
-                    } else {
-                        Image(systemName: loading ? "photo" : "photo.on.rectangle.angled")
-                            .font(.title2).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            selectable(thumbnail)
+                .overlay(alignment: .bottomTrailing) {
+                    if hovering, let quickExport {
+                        exportButton(quickExport).padding(5)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(alignment: .topTrailing) {
-                    if isSelected || multiSelecting {
-                        selectionMark.padding(8)
-                    }
-                }
-                .overlay(alignment: .bottomTrailing) { badges }
-                .overlay {
-                    if isSelected {
-                        // One clear gap, then a fine accent ring outside the artwork.
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .inset(by: -3)
-                            .stroke(Color.accentColor, lineWidth: contrast == .increased ? 3 : 2)
-                    } else if hovering || contrast == .increased {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(.primary.opacity(contrast == .increased ? 0.7 : 0.2), lineWidth: 1)
-                    }
-                }
-            Text(item.title)
-                .font(appearance.bodyFont.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 5)
-                .frame(maxWidth: .infinity)
+            selectable(
+                Text(item.title)
+                    .font(appearance.bodyFont.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 5)
+                    .padding(.top, 6)
+                    .frame(maxWidth: .infinity)
+            )
         }
         .frame(maxWidth: .infinity, alignment: .top)
+    }
+
+    private var thumbnail: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.52))
+            .aspectRatio(16.0/9.0, contentMode: .fit)
+            .overlay {
+                if let image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                } else {
+                    Image(systemName: loading ? "photo" : "photo.on.rectangle.angled")
+                        .font(.title2).foregroundStyle(.secondary)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(alignment: .topTrailing) {
+                if isSelected || multiSelecting {
+                    selectionMark.padding(8)
+                }
+            }
+            .overlay(alignment: .bottomLeading) { badges }
+            .overlay {
+                if isSelected {
+                    // One clear gap, then a fine accent ring outside the artwork.
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .inset(by: -3)
+                        .stroke(Color.accentColor, lineWidth: contrast == .increased ? 3 : 2)
+                } else if hovering || contrast == .increased {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(.primary.opacity(contrast == .increased ? 0.7 : 0.2), lineWidth: 1)
+                }
+            }
     }
 
     private var listRow: some View {
@@ -179,6 +207,33 @@ struct WallpaperCard: View {
         .focusable(false)
         .help(isFavorite ? "取消收藏" : "收藏")
         .accessibilityHidden(true) // The item's named action remains available to VoiceOver.
+    }
+
+    private func exportButton(_ action: QuickExport) -> some View {
+        let queued = action.isQueued()
+        return Button {
+            if let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown {
+                guard event.clickCount <= 1 else { return }
+                if !event.modifierFlags.isDisjoint(with: [.command, .shift]) {
+                    onTap()
+                    return
+                }
+            }
+            action.perform()
+        } label: {
+            Image(systemName: queued ? "clock" : "square.and.arrow.down")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 24, height: 24)
+                .background(.black.opacity(contrast == .increased ? 0.85 : 0.60), in: Circle())
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(queued)
+        .focusable(false)
+        .help(queued ? "这张壁纸已在队列中" : "导出当前壁纸（\(action.mode)）")
+        .accessibilityHidden(true)
     }
 
     private var selectionMark: some View {

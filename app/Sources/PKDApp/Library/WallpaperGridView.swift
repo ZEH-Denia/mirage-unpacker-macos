@@ -184,7 +184,19 @@ struct WallpaperGridView: View {
                       showThumbnail: appearance.showThumbnails,
                       subtitle: model.itemSubtitle(item), revision: model.thumbnailRevision,
                       maxPixel: thumbnailPixels, onTap: { handleTap(item) },
-                      onPreview: { preview(item) }, onFavorite: { model.toggleFavorite(item) })
+                      onPreview: { preview(item) }, onFavorite: { model.toggleFavorite(item) },
+                      quickExport: quickExport(for: item))
+    }
+
+    private func quickExport(for item: WallpaperItem) -> WallpaperCard.QuickExport? {
+        guard appearance.showThumbnails, item.isExtractable,
+              !model.isMultiSelecting, model.selection.count <= 1 else { return nil }
+        let content = model.settings.sceneImageContent.exportChoice
+        return WallpaperCard.QuickExport(
+            mode: content.title,
+            isQueued: { model.unscheduled([item], content: content).isEmpty },
+            perform: { model.requestExtraction(for: [item]) }
+        )
     }
 
     @ViewBuilder
@@ -192,14 +204,11 @@ struct WallpaperGridView: View {
         Button("预览壁纸") { preview(item) }.disabled(!item.isExtractable)
         Button(model.collections.favoriteIDs.contains(item.id) ? "取消收藏" : "收藏") { model.toggleFavorite(item) }
         Divider()
-        Button(model.extractionActionTitle) {
-            if model.selection.contains(item.id) {
-                model.requestExtraction()
-            } else {
-                model.requestExtraction(for: [item])
-            }
+        let targets = model.contextExportTargets(for: item)
+        Button(model.contextExportTitle(for: item)) {
+            model.requestExtraction(for: targets)
         }
-        .disabled(!item.isExtractable)
+        .disabled(targets.isEmpty)
         if model.history.entry(for: item.id) != nil {
             Button("查看导出结果") { model.showResults(for: item) }
             Button("打开保存文件夹") { model.openOutput(for: item) }
