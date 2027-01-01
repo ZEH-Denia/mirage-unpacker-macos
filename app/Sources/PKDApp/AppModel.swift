@@ -54,7 +54,9 @@ final class AppModel: ObservableObject {
         let id = UUID()
         let items: [WallpaperItem]
         let sceneImageContent: SceneImageContent
-        var actionTitle: String { sceneImageContent.title }
+        var actionTitle: String {
+            items.count > 1 ? "导出 \(items.count) 张壁纸" : sceneImageContent.title
+        }
         let diskChecks: [DiskSpace.Check]
     }
 
@@ -664,6 +666,24 @@ final class AppModel: ObservableObject {
         unscheduled(visibleExportSelection, content: settings.sceneImageContent.exportChoice)
     }
 
+    /// A context click outside the selection applies only to that wallpaper.
+    /// A click inside it uses the same filtered, deduplicated batch as the toolbar.
+    func contextExportTargets(for item: WallpaperItem) -> [WallpaperItem] {
+        guard nav.isLibrary, item.isExtractable else { return [] }
+        if selection.contains(item.id) { return extractableSelection }
+        return unscheduled([item], content: settings.sceneImageContent.exportChoice)
+    }
+
+    func contextExportTitle(for item: WallpaperItem) -> String {
+        guard item.isExtractable else { return "无法导出此壁纸" }
+        let count = contextExportTargets(for: item).count
+        guard count > 0 else { return "已在导出队列中" }
+        if selection.contains(item.id), selection.count > 1 {
+            return "导出所选 \(count) 张壁纸"
+        }
+        return settings.sceneImageContent.exportChoice.actionTitle
+    }
+
     var focusedItem: WallpaperItem? {
         guard nav.isLibrary, !selection.isEmpty else { return nil }
         var match: WallpaperItem?
@@ -1113,7 +1133,11 @@ final class AppModel: ObservableObject {
     // MARK: - 解包
 
     var extractionActionTitle: String {
-        settings.sceneImageContent.exportChoice.actionTitle
+        if previewItem == nil, selection.count > 1 {
+            let count = extractableSelection.count
+            return count > 0 ? "导出所选 \(count) 张壁纸" : "导出所选壁纸"
+        }
+        return settings.sceneImageContent.exportChoice.actionTitle
     }
 
     func requestExtraction() {

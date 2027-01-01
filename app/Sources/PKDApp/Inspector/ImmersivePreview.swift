@@ -149,10 +149,8 @@ private struct PreviewStage: View {
         if #available(macOS 26, *) {
             ToolbarSpacer(.flexible, placement: .automatic)
         }
-        if width >= 760 {
-            ToolbarItem(placement: .primaryAction) { favoriteButton.labelStyle(.iconOnly) }
-            ToolbarItem(placement: .primaryAction) { shareButton.labelStyle(.iconOnly) }
-        }
+        ToolbarItem(placement: .primaryAction) { favoriteButton.labelStyle(.iconOnly) }
+        ToolbarItem(placement: .primaryAction) { shareButton.labelStyle(.iconOnly) }
         ToolbarItem(placement: .primaryAction) {
             Button { showingInfo.toggle() } label: {
                 Label("壁纸信息与包内文件", systemImage: "info.circle")
@@ -212,9 +210,6 @@ private struct PreviewStage: View {
             Text(item.title).font(.headline).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             Text("\(item.typeLabel) · \(item.sizeText)").foregroundStyle(.secondary)
             if zoom.pixels != nil { Text(subtitle).monospacedDigit() }
-            if width < 760 {
-                HStack { favoriteButton; shareButton }
-            }
             if let package {
                 Divider()
                 tools(package)

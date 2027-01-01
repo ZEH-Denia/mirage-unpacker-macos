@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PKDKit
 
 /// The window uses one native toolbar. Search remains a system search field, including ⌘F.
@@ -32,7 +33,6 @@ struct WorkspaceToolbar: ToolbarContent {
                         Button("恢复默认大小") { appearance.density = .standard }
                     }
                     Divider()
-                    Toggle("多选", isOn: $model.isMultiSelecting)
                     Button("刷新素材库") { model.refresh() }.disabled(model.isScanning)
                     Button("管理素材库…") { model.openLibraryManagement() }
                 } label: {
@@ -67,6 +67,16 @@ struct WorkspaceToolbar: ToolbarContent {
                 }
                 .accessibilityLabel("排序与筛选")
                 .help(filtering ? "已应用筛选条件" : "排序与筛选")
+            }
+            ToolbarItem(placement: .automatic) {
+                Toggle(isOn: $model.isMultiSelecting) {
+                    Label("多选", systemImage: model.isMultiSelecting ? "checkmark.circle.fill" : "checkmark.circle")
+                }
+                .toggleStyle(.button)
+                .labelStyle(.iconOnly)
+                .help(model.isMultiSelecting ? "退出多选，保留已选壁纸" : "多选壁纸，点按即可勾选或取消")
+                .accessibilityLabel("多选壁纸")
+                .accessibilityIdentifier("library.multiSelect")
             }
             ToolbarItem(placement: .automatic) {
                 Button { model.chooseLocalPackages() } label: {
@@ -161,43 +171,86 @@ struct NativeExportButton: View {
         let title = targets.isEmpty ? (items.isEmpty ? "导出" : "已入队") : "导出 \(targets.count) 张"
         HStack(spacing: 0) {
             Button { model.requestExtraction(for: targets) } label: {
-                Text(title).fontWeight(.semibold)
-                    .padding(.leading, 13).padding(.trailing, 10)
-                    .frame(minHeight: 30).contentShape(Rectangle())
+                Text(title)
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                    .padding(.horizontal, 5)
+                    .frame(width: 88, height: 30)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("export.primary")
             .disabled(targets.isEmpty)
             .help(targets.isEmpty ? (items.isEmpty ? "请先选择壁纸" : "所选壁纸已在队列中") : "\(choice.wrappedValue.title) (⌘↩)")
             .accessibilityValue(choice.wrappedValue.title)
-            Rectangle().fill(.white.opacity(0.45)).frame(width: 1, height: 15)
-                .accessibilityHidden(true)
-            Menu {
-                Picker("导出内容", selection: choice) {
-                    ForEach(SceneImageContent.exportChoices, id: \.self) { option in
-                        Text(option.title).tag(option)
-                    }
+            ExportDisclosure(selection: choice)
+                .frame(width: 34, height: 30)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(.white.opacity(0.45)).frame(width: 1, height: 15)
+                        .allowsHitTesting(false).accessibilityHidden(true)
                 }
-                .pickerStyle(.inline)
-            } label: {
-                Color.clear.frame(width: 32, height: 30).contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .frame(width: 32, height: 30)
-            .overlay {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(.white)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-            .accessibilityLabel("选择导出内容")
-            .accessibilityValue(choice.wrappedValue.title)
-            .help("选择导出内容")
+                .overlay {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
         }
         .foregroundStyle(.white)
         .background(Color.accentColor, in: Capsule())
         .fixedSize()
         .disabled(model.pendingConfirm != nil)
+    }
+}
+
+/// SwiftUI's borderless Menu hit-tests only the text line on macOS.
+/// Give the full trailing segment to a native pull-down control.
+private struct ExportDisclosure: NSViewRepresentable {
+    @Binding var selection: SceneImageContent
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.isBordered = false
+        button.bezelStyle = .regularSquare
+        (button.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
+        button.setAccessibilityLabel("选择导出内容")
+        button.setAccessibilityIdentifier("export.options")
+        button.toolTip = "选择导出内容"
+        // The first entry is the pull-down's face. The SwiftUI overlay draws its symbol.
+        button.addItem(withTitle: "")
+        for option in SceneImageContent.exportChoices {
+            let item = NSMenuItem(title: option.title, action: #selector(Coordinator.selectOption(_:)), keyEquivalent: "")
+            item.representedObject = option.rawValue
+            item.target = context.coordinator
+            button.menu?.addItem(item)
+        }
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.selection = $selection
+        button.isEnabled = isEnabled
+        button.setAccessibilityValue(selection.title)
+        for item in button.itemArray.dropFirst() {
+            item.state = item.representedObject as? String == selection.rawValue ? .on : .off
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var selection: Binding<SceneImageContent>
+        init(_ selection: Binding<SceneImageContent>) { self.selection = selection }
+
+        @objc func selectOption(_ sender: NSMenuItem) {
+            guard let raw = sender.representedObject as? String,
+                  let option = SceneImageContent(rawValue: raw) else { return }
+            selection.wrappedValue = option
+        }
     }
 }

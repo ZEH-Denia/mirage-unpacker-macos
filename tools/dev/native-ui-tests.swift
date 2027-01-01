@@ -72,6 +72,40 @@ struct NativeUITests {
                        host.view.bounds.width > 0 && host.view.bounds.height > 0, "offscreen layout \(name)")
         }
 
+        @MainActor func testExportButton(_ items: [WallpaperItem]) async throws -> CGFloat {
+            let host = NSHostingView(rootView: NativeExportButton(items: items).environmentObject(app))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 60),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            try await Task.sleep(nanoseconds: 100_000_000)
+            host.layoutSubtreeIfNeeded()
+            func menu(in view: NSView) -> NSPopUpButton? {
+                if let button = view as? NSPopUpButton { return button }
+                for child in view.subviews {
+                    if let result = menu(in: child) { return result }
+                }
+                return nil
+            }
+            guard let arrow = menu(in: host) else { throw Assertion(detail: "missing export pull-down") }
+            try expect(arrow.bounds.width >= 32 && arrow.bounds.height >= 30, "disclosure fills export segment")
+            for dy in [-10.0, 0.0, 10.0] {
+                let point = arrow.convert(NSPoint(x: arrow.bounds.midX, y: arrow.bounds.midY + dy), to: host)
+                let hit = host.hitTest(host.convert(point, to: host.superview))
+                try expect(hit === arrow || hit?.isDescendant(of: arrow) == true, "disclosure edge hit \(dy)")
+            }
+            let choices = arrow.itemArray.dropFirst()
+            try expect(choices.map(\.title) == SceneImageContent.exportChoices.map(\.title), "two pull-down choices")
+            if items.isEmpty {
+                arrow.menu?.performActionForItem(at: 2)
+                try expect(app.settings.sceneImageContent == .both && app.pendingConfirm == nil, "menu changes mode only")
+                arrow.menu?.performActionForItem(at: 1)
+                try expect(app.settings.sceneImageContent == .complete, "menu restores complete")
+            }
+            return host.fittingSize.width
+        }
+
         try expect(SceneImageContent.exportChoices == [.complete, .both], "two export choices")
         try expect(SceneImageContent.parts.exportChoice == .both, "migrate previous parts-only mode")
         try await render(FirstRunGuide(model: app), width: 820, height: 620, name: "setup")
@@ -121,14 +155,36 @@ struct NativeUITests {
         app.studioPanel = nil
         app.selectAllInCurrentContext()
         try expect(app.selection.count == 2, "select all across sources")
+        let sample = app.filteredItems[0]
+        let emptyWidth = try await testExportButton([])
+        let singleWidth = try await testExportButton([sample])
+        let batchWidth = try await testExportButton(Array(repeating: sample, count: 120))
+        try expect(emptyWidth == singleWidth && singleWidth == batchWidth && emptyWidth > 0,
+                   "toolbar width is independent of export count")
+        try expect(app.contextExportTargets(for: sample).map(\.id) == app.filteredItems.map(\.id),
+                   "context menu respects the visible batch")
+        try expect(app.contextExportTitle(for: sample) == "导出所选 2 张壁纸", "context count")
+        app.settings.confirmBeforeStart = true
+        app.requestExtraction(for: app.contextExportTargets(for: sample))
+        try expect(app.pendingConfirm?.items.count == 2 && app.pendingConfirm?.actionTitle == "导出 2 张壁纸",
+                   "multi-item confirmation count")
+        app.pendingConfirm = nil
         app.searchText = "A"
         try expect(app.extractableSelection.count == 1 && app.focusedItem?.title == "A", "visible only")
+        try expect(app.contextExportTitle(for: sample) == "导出所选 1 张壁纸" &&
+                   app.contextExportTargets(for: sample).map(\.title) == ["A"], "context excludes hidden selections")
         app.onlyXRay = true
         try expect(app.extractableSelection.isEmpty && app.focusedItem == nil, "X-Ray excludes absent items")
         app.clearLibraryFilters()
         try expect(app.extractableSelection.count == 2, "hidden selection restored")
         let first = app.filteredItems[0], last = app.filteredItems[1]
         app.selectWallpaper(first.id, extend: false, range: false, fromGrid: true)
+        let outside = app.contextExportTargets(for: last)
+        try expect(outside.map(\.id) == [last.id], "right click on unselected item")
+        app.requestExtraction(for: [last])
+        try expect(app.pendingConfirm?.items.map(\.id) == [last.id] && app.selection == [first.id],
+                   "single-item shortcut preserves selection")
+        app.pendingConfirm = nil
         app.selectWallpaper(last.id, extend: false, range: true, fromGrid: true)
         try expect(app.selection.count == 2, "shift-select range")
         app.isMultiSelecting = true
@@ -195,6 +251,14 @@ struct NativeUITests {
         app.queue.pause()
         app.requestExtraction()
         try expect(app.queue.jobs.first?.sceneImageContent == .complete, "first mode enqueued")
+        try expect(app.contextExportTargets(for: first).isEmpty &&
+                   app.contextExportTitle(for: first) == "已在导出队列中", "context excludes queued items")
+        app.showLibrary()
+        app.selectAllInCurrentContext()
+        try expect(app.contextExportTargets(for: first).map(\.title) == ["B"] &&
+                   app.contextExportTitle(for: first) == "导出所选 1 张壁纸", "context excludes only matching queued jobs")
+        app.showLibrary(a.path)
+        app.selectAllInCurrentContext()
         app.requestExtraction()
         try expect(app.queue.jobs.count == 1 && app.extractableSelection.isEmpty, "repeated request ignored")
         app.alertMessage = nil

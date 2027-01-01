@@ -107,15 +107,20 @@ struct RootView: View {
                             model.isDetailSheetPresented = false
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(PKD.Palette.secondary)
+                                .font(.system(size: 16))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 32, height: 32)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .keyboardShortcut(.cancelAction)
                         .help("关闭详情")
                         .accessibilityLabel("关闭详情")
+                        .accessibilityIdentifier("library.closeDetails")
                     }
-                    .padding(.horizontal, PKD.Layout.libraryInset)
-                    .padding(.vertical, PKD.Space.s)
+                    .padding(.leading, PKD.Layout.libraryInset)
+                    .padding(.trailing, PKD.Space.xs)
+                    .padding(.vertical, 4)
 
                     DetailInspector(showsHeading: false)
                 }
