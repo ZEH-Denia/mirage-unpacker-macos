@@ -76,6 +76,9 @@ struct RootView: View {
             )
         )
         .background(WindowScrollStyler())
+        .sheet(item: $model.studioPanel) { panel in
+            StudioSheet(panel: panel).environmentObject(model)
+        }
         .sheet(item: $model.exportGallery) { request in
             ReferencePane(surface: .gallery, galleryRequest: request, closeGallery: { model.exportGallery = nil }) {
                 ExportGallery(request: request) { model.exportGallery = nil }
@@ -247,6 +250,14 @@ struct RootView: View {
     /// 页面级命令合并进一个「更多」菜单，随导航位置变化
     private var moreMenu: some View {
         Menu {
+            if model.nav.isLibrary {
+                Button("预览包内容…") { model.openPreview(model.focusedItem) }
+                    .disabled(model.focusedItem?.isExtractable != true)
+                Button("管理素材库…") { model.studioPanel = .libraries }
+                Button("图片导出规则…") { model.studioPanel = .rules }
+                if model.filteringSource { Button("显示所有素材库") { model.showLibrary() } }
+                Divider()
+            }
             switch model.nav {
             case .library:
                 Button {
@@ -363,6 +374,8 @@ extension AppModel {
             "保存到「\(FileManager.default.displayName(atPath: folder.path))」"
         ]
         if request.imageOnly {
+            if request.sceneImageContent != .parts { lines.append("场景合成 · " + batch.quality.title) }
+            if batch.isFiltered { lines.append("筛选 · " + batch.summary) }
             lines.append("遇到同名图片时：\(settings.imageConflictPolicy.title)")
         }
 

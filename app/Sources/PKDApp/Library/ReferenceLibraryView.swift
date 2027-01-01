@@ -176,6 +176,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
             if surface == .workspace {
                 Publishers.MergeMany([
                     model.$items.map { _ in () }.eraseToAnyPublisher(),
+                    model.$libraryFocus.map { _ in () }.eraseToAnyPublisher(),
                     model.$nav.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.$searchText.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
                     model.$sort.removeDuplicates().map { _ in () }.eraseToAnyPublisher(),
@@ -299,6 +300,15 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 if let value = payload["value"] as? Bool { model.onlyXRay = value }
             case "refresh":
                 model.refreshCurrentContext()
+            case "libraries":
+                model.studioPanel = .libraries
+            case "showAllSources":
+                model.showLibrary()
+            case "exportRules":
+                model.studioPanel = .rules
+            case "previewPackage":
+                guard model.nav.isLibrary else { return }
+                model.openPreview(payload["id"] != nil ? requestedItem(payload) : model.focusedItem)
             case "import":
                 model.chooseLocalPackages()
             case "queue":
@@ -466,6 +476,8 @@ struct ReferenceLibraryView: NSViewRepresentable {
             let route = inLibrary ? "library" : model.nav.id
             let state = Snapshot(
                 route: route,
+                sourceSummary: model.sourceSummary, filteringSource: model.filteringSource,
+                offlineLibraries: model.offlineLibraryCount, filteredExport: model.batch.isFiltered,
                 selected: model.selection.sorted(),
                 multiSelecting: inLibrary && model.isMultiSelecting,
                 focused: model.focusedItem.map(itemState),
@@ -484,7 +496,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 scanning: model.isScanning, thumbnailRevision: thumbnailRevision, busy: model.isImporting,
                 exportTitle: model.extractionActionTitle,
                 jobs: jobs.map { TaskState(id: $0.id.uuidString, title: $0.item.title,
-                                           state: stateName($0.state), label: $0.state.label) },
+                                           state: $0.outputSummary == nil ? stateName($0.state) : "filtered", label: $0.outputSummary ?? $0.state.label) },
                 canExport: !model.extractableSelection.isEmpty && model.pendingConfirm == nil,
                 pendingConfirmation: model.pendingConfirm != nil, exportReceipt: exportReceipt,
                 confirmation: model.pendingConfirm.map {
@@ -520,7 +532,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
 
         private func itemState(_ item: WallpaperItem) -> Item {
             let entry = model.history.entry(for: item.id)
-            return Item(id: item.id, title: item.title, kind: item.typeLabel, subtitle: item.sizeText,
+            return Item(id: item.id, title: item.title, kind: item.typeLabel, subtitle: model.itemSubtitle(item),
                         xray: XRayFilter.hasXRay.matches(model.xrayState(for: item.id)),
                         favorite: model.collections.favoriteIDs.contains(item.id),
                         hasResult: entry != nil, canExtract: item.isExtractable,
@@ -690,6 +702,10 @@ private struct WorkspaceUpdate: Encodable {
 
 private struct Snapshot: Encodable, Equatable {
     let route: String
+    let sourceSummary: String
+    let filteringSource: Bool
+    let offlineLibraries: Int
+    let filteredExport: Bool
     let selected: [String]
     let multiSelecting: Bool
     let focused: Item?

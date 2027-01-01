@@ -138,3 +138,5 @@ label.operation-storage-label { cursor: pointer; }
 @media (max-width: 987px) {
   .operation-workspace { padding-inline: 13px; }
 }
+
+.recovery-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }

@@ -48,7 +48,6 @@ final class AppModel: ObservableObject {
         let sceneImageContent: SceneImageContent?
         var imageOnly: Bool { sceneImageContent != nil }
         var actionTitle: String { sceneImageContent?.actionTitle ?? "完整解包" }
-        let estimateBytes: Int64
         let diskChecks: [DiskSpace.Check]
     }
 
@@ -101,8 +100,21 @@ final class AppModel: ObservableObject {
     @Published var isScanning = false
     @Published private(set) var thumbnailRevision: UInt64 = 0
     private var scanRevision: UInt64 = 0
-    private var scanTask: Task<[WallpaperItem], Never>?
-    private var displayedRoot: URL?
+    private var scanTask: Task<[LibraryCatalog.Section], Never>?
+    private var displayedRoots: [URL] = []
+    @Published private(set) var librarySections: [LibraryCatalog.Section] = []
+    @Published private(set) var additionalLibraries: [URL] = []
+    @Published private(set) var libraryFocus: String?
+    @Published var studioPanel: StudioPanel?
+    @Published var libraryError: String?
+    @Published var preferencesError: String?
+    private var needsSourceBackup = false
+    private var needsRulesBackup = false
+    @Published var batch = ExportPreferences()
+    private var sourcesFile: URL { supportBase.appendingPathComponent("libraries.json") }
+    private var preferencesFile: URL { supportBase.appendingPathComponent("export-preferences.json") }
+    private var sourceIDs: [String: String] = [:]
+    private var duplicateIDs: Set<String>?
     /// 侧栏可见性（@State 在本工具链不可用，状态一律放这里）
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     /// 日志检查器是否展开
@@ -180,6 +192,7 @@ final class AppModel: ObservableObject {
     private var libraryCountsCache: LibraryCounts?
 
     private struct LibraryCounts {
+        var total = 0
         var extractable = 0
         var extracted = 0
         var favorites = 0
@@ -275,7 +288,25 @@ final class AppModel: ObservableObject {
     private func startApplication() {
         // Only lifecycle wiring: remove abandoned PKD-temp directories from a
         // previous crashed/KILLed instance. Unknown/recent/active dirs are kept.
+        #if PKD_OFFSCREEN_TEST
+        queue.temporaryBase = FileManager.default.homeDirectoryForCurrentUser
+        #endif
         queue.cleanupAbandonedTemporaryOutputs()
+        do {
+            additionalLibraries = try LibraryCatalog.load(from: sourcesFile)
+        } catch {
+            needsSourceBackup = true
+            libraryError = "附加素材库列表无法读取。重新添加时会保留原配置的副本。"
+        }
+        do { batch = try ExportPreferences.load(from: preferencesFile) }
+        catch {
+            needsRulesBackup = true
+            preferencesError = "未能读取导出规则，已使用默认设置。保存时会保留原配置副本。"
+        }
+        queue.batchRules = batch.rules
+        queue.sceneQuality = batch.quality
+        queue.configureRecovery(at: supportBase.appendingPathComponent("interrupted-jobs.json"))
+        if queue.recoveryCount > 0 || queue.recoveryError != nil { nav = .queue }
 
         queue.concurrency = max(1, settings.maxConcurrentJobs)
         queue.onStarted = { [weak self] job in
@@ -503,7 +534,9 @@ final class AppModel: ObservableObject {
 
         let filter = self.filter
         let searchText = self.searchText
-        let candidates = filter == .recent ? items : sortedLibraryItems
+        var candidates = filter == .recent ? items : sortedLibraryItems
+        if let focus = libraryFocus { candidates = candidates.filter { sourceIDs[$0.id] == focus } }
+        if let duplicateIDs { candidates = candidates.filter { duplicateIDs.contains($0.id) } }
         if filter == .all, !onlyXRay, searchText.isEmpty {
             filteredItemsCache = candidates
             return candidates
@@ -593,6 +626,9 @@ final class AppModel: ObservableObject {
         var counts = LibraryCounts()
         var packageBytes: Int64 = 0
         for item in items {
+            if let focus = libraryFocus, sourceIDs[item.id] != focus { continue }
+            if let duplicateIDs, !duplicateIDs.contains(item.id) { continue }
+            counts.total += 1
             if item.isExtractable {
                 counts.extractable += 1
                 packageBytes += item.pkgSize
@@ -611,19 +647,19 @@ final class AppModel: ObservableObject {
 
     /// 「队列」页签角标：未结束的任务数（排队中 + 进行中）
     var queueBadgeCount: Int {
-        queue.jobs.filter { !$0.state.isTerminal }.count
+        queue.jobs.filter { !$0.state.isTerminal }.count + queue.recoveryCount
     }
 
     var extractedCount: Int { libraryCounts.extracted }
 
     var notExtractedCount: Int {
-        max(0, items.count - extractedCount)
+        max(0, libraryCounts.total - extractedCount)
     }
 
     /// 侧栏某个导航项右侧的计数；队列用未完成任务数
     func badgeCount(for item: NavItem) -> Int? {
         switch item {
-        case .library(.all): return items.count
+        case .library(.all): return libraryCounts.total
         case .library(.extractable): return extractableCount
         case .library(.notExtracted): return notExtractedCount
         case .library(.extracted): return extractedCount
@@ -745,6 +781,72 @@ final class AppModel: ObservableObject {
 
     // MARK: - 素材库
 
+    func itemSubtitle(_ item: WallpaperItem) -> String {
+        guard librarySections.count > 1, let source = sourceIDs[item.id],
+              let section = librarySections.first(where: { $0.id == source }) else { return item.sizeText }
+        return "\(section.title) · \(item.sizeText)"
+    }
+
+    var sourceSummary: String {
+        if duplicateIDs != nil { return "重复素材" }
+        if let libraryFocus { return librarySections.first { $0.id == libraryFocus }?.title ?? "素材库" }
+        return librarySections.count > 1 ? "全部素材库" : "素材库"
+    }
+
+    var offlineLibraryCount: Int { librarySections.filter { $0.issue != nil }.count }
+    var filteringSource: Bool { libraryFocus != nil || duplicateIDs != nil }
+
+    func showLibrary(_ source: String? = nil, duplicates: Set<String>? = nil) {
+        libraryFocus = source
+        duplicateIDs = duplicates
+        libraryCountsCache = nil
+        filteredItemsCache = nil
+        selection.removeAll()
+        selectionAnchor = nil
+        onlyXRay = false
+        searchText = ""
+        nav = .library(.all)
+        studioPanel = nil
+    }
+
+    func updateLibraries(_ roots: [URL]) {
+        guard !DevelopmentEnvironment.isDevelopment else { return }
+        let primary = settings.libraryRoot.standardizedFileURL.path
+        let next = LibraryCatalog.uniqueRoots(roots).filter { $0.path != primary }
+        do {
+            if needsSourceBackup {
+                try FileManager.default.copyItem(at: sourcesFile, to: sourcesFile.appendingPathExtension(UUID().uuidString + ".bak"))
+                needsSourceBackup = false
+            }
+            try LibraryCatalog.save(next, to: sourcesFile)
+            additionalLibraries = next
+            libraryError = nil
+            refresh()
+        } catch { libraryError = "无法保存素材库配置，原有位置未改变。" }
+    }
+
+    func openPreview(_ item: WallpaperItem?) {
+        guard isReady, let item, item.isExtractable else { return }
+        markVisited(item)
+        studioPanel = .preview(item)
+    }
+
+    func applyExportPreferences(_ next: ExportPreferences) {
+        do {
+            if needsRulesBackup {
+                try FileManager.default.copyItem(at: preferencesFile, to: preferencesFile.appendingPathExtension(UUID().uuidString + ".bak"))
+                needsRulesBackup = false
+            }
+            try next.save(to: preferencesFile)
+            batch = next
+            preferencesError = nil
+            queue.batchRules = next.rules
+            queue.sceneQuality = next.quality
+            pendingConfirm = nil
+            studioPanel = nil
+        } catch { preferencesError = "无法写入导出设置，原文件已保留。" }
+    }
+
     func refresh() {
         guard isReady else { return }
         scanRevision &+= 1
@@ -753,21 +855,33 @@ final class AppModel: ObservableObject {
         isScanning = true
         let root = DevelopmentEnvironment.root?.appendingPathComponent("Library") ?? settings.libraryRoot
         let scoped = DevelopmentEnvironment.root == nil
-        if displayedRoot != root {
+        let roots = scoped ? LibraryCatalog.uniqueRoots([root] + additionalLibraries) : [root]
+        duplicateIDs = nil
+        libraryCountsCache = nil
+        filteredItemsCache = nil
+        if displayedRoots != roots {
+            libraryFocus = nil
+            sourceIDs.removeAll()
+            librarySections = []
             items = importedItems
             selection.removeAll()
             selectionAnchor = nil
             pendingConfirm = nil
-            displayedRoot = root
+            displayedRoots = roots
         }
         let worker = Task.detached(priority: .userInitiated) {
-            LibraryScanner(scopeByLibrary: scoped).scan(root: root, typeFilter: .scene)
+            LibraryCatalog.scan(roots: roots, scoped: scoped)
         }
         scanTask = worker
         Task { [weak self] in
-            let scanned = await worker.value
+            let sections = await worker.value
             guard let self, self.scanRevision == revision, !worker.isCancelled else { return }
             self.scanTask = nil
+            self.librarySections = sections
+            self.sourceIDs = Dictionary(uniqueKeysWithValues: sections.flatMap { section in
+                section.items.map { ($0.id, section.id) }
+            })
+            let scanned = sections.flatMap(\.items)
             self.thumbnailRevision &+= 1
             var combined = scanned
             if !self.importedItems.isEmpty {
@@ -785,10 +899,8 @@ final class AppModel: ObservableObject {
             self.isScanning = false
             let scannedIDs = Set(combined.map(\.id))
             self.selection = self.selection.filter { scannedIDs.contains($0) }
-            // 清理指向已删除目录的「已解包」标记
-            for item in scanned where self.history.entry(for: item.id) != nil {
-                _ = self.history.validatedEntry(for: item.id)
-            }
+            // Verify records lazily when opening results. A library refresh must not
+            // enumerate every export directory on a potentially offline volume.
 
             self.prefetchInfo()
         }
@@ -913,11 +1025,10 @@ final class AppModel: ObservableObject {
             $0 + DiskSpace.estimateOutputBytes(pkgSize: $1.pkgSize, convertsTextures: imageOnly || settings.convertTextures)
         }
 
-        if settings.confirmBeforeStart {
+        if settings.confirmBeforeStart || (imageOnly && batch.isFiltered) {
             pendingConfirm = ConfirmRequest(
                 items: targets,
                 sceneImageContent: imageContent,
-                estimateBytes: estimate,
                 diskChecks: DiskSpace.checks(
                     estimate: estimate,
                     work: imageOnly ? FileManager.default.temporaryDirectory : settings.outputRoot,
@@ -1082,9 +1193,15 @@ final class AppModel: ObservableObject {
             }
             isImporting = false
             if !selected.isEmpty {
+                libraryFocus = nil
+                libraryCountsCache = nil
+                duplicateIDs = nil
+                filteredItemsCache = nil
                 nav = .library(.all)
                 searchText = ""
+                onlyXRay = false
                 selection = selected
+                selectionAnchor = selected.count == 1 ? selected.first : nil
                 if selected.count == 1, let item = items.first(where: { selected.contains($0.id) }) { markVisited(item) }
                 prefetchInfo()
             }

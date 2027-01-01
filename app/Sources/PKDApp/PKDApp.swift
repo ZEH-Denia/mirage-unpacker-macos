@@ -65,6 +65,13 @@ struct PKDApp: App {
                 Button("打开壁纸包…") { model.chooseLocalPackages() }
                     .keyboardShortcut("o", modifiers: .command)
                     .disabled(!model.isReady || model.isImporting)
+                Button("预览包内容…") { model.openPreview(model.focusedItem) }
+                    .keyboardShortcut("p", modifiers: [.command, .option])
+                    .disabled(!model.isReady || model.focusedItem?.isExtractable != true)
+                Button("管理素材库…") { model.studioPanel = .libraries }
+                    .disabled(!model.isReady)
+                Button("图片导出规则…") { model.studioPanel = .rules }
+                    .disabled(!model.isReady)
                 Button("刷新素材库") {
                     model.refreshCurrentContext()
                 }
@@ -81,7 +88,7 @@ struct PKDApp: App {
                     model.queue.cancelAll()
                 }
                 .keyboardShortcut(".", modifiers: .command)
-                .disabled(!model.isReady || model.queue.activeCount == 0)
+                .disabled(!model.isReady || !model.queue.jobs.contains(where: { $0.state.canCancel }))
 
                 Divider()
 
@@ -122,6 +129,10 @@ struct PKDApp: App {
             }
 
             CommandMenu("任务") {
+                Button(model.queue.isPaused ? "继续队列" : "暂停队列") {
+                    if model.queue.isPaused { model.queue.resume() } else { model.queue.pause() }
+                }.disabled(!model.isReady)
+
                 Button("重试失败任务") { model.queue.retryAllFailed() }
                     .disabled(!model.isReady || model.queue.failedCount == 0)
 
@@ -131,7 +142,7 @@ struct PKDApp: App {
                 Divider()
 
                 Button("取消全部任务") { model.queue.cancelAll() }
-                    .disabled(!model.isReady || model.queue.activeCount == 0)
+                    .disabled(!model.isReady || !model.queue.jobs.contains(where: { $0.state.canCancel }))
             }
 
             CommandMenu("视图") {

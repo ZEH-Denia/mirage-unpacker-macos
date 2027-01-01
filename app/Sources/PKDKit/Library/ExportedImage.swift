@@ -49,7 +49,7 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
     }
 
     /// Read metadata only; image pixels are decoded lazily by the gallery.
-    public static func scan(directory: URL) throws -> [ExportedImage] {
+    public static func scan(directory: URL, includeProjectPreview: Bool = false) throws -> [ExportedImage] {
         let fm = FileManager.default
         let root = directory.standardizedFileURL.resolvingSymlinksInPath()
         let values = try root.resourceValues(forKeys: [.isDirectoryKey])
@@ -67,7 +67,7 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
                   let width = metadata[kCGImagePropertyPixelWidth] as? Int,
                   let height = metadata[kCGImagePropertyPixelHeight] as? Int else { continue }
             let isScenePreview = scenePreviewStatus(at: url) == true
-            guard isScenePreview || url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
+            guard includeProjectPreview || isScenePreview || url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
             images.append(ExportedImage(url: url, width: width, height: height, bytes: Int64(info.fileSize ?? 0),
                                         isScenePreview: isScenePreview,
                                         modifiedAt: info.contentModificationDate ?? .distantPast))

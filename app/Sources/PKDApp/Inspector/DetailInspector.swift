@@ -128,6 +128,8 @@ struct DetailInspector: View {
 
     private func actions(_ item: WallpaperItem) -> some View {
         VStack(spacing: PKD.Space.xs) {
+            Button("预览包内容…") { model.openPreview(item) }
+                .disabled(!item.isExtractable).pkdPillButton().controlSize(.small)
             Button {
                 model.toggleFavorite(item)
             } label: {

@@ -28,6 +28,9 @@ struct ReferenceQueueSnapshot: Encodable, Equatable {
     }
 
     let summary: String
+    let isPaused: Bool
+    let recoveryCount: Int
+    let recoveryError: String?
     let canRetryFailed: Bool
     let canRemoveFinished: Bool
     let jobs: [Job]
@@ -138,6 +141,9 @@ enum ReferenceOperations {
         let summary = QueueSummary(states: model.queue.jobs.map(\.state))
         return ReferenceQueueSnapshot(
             summary: summary.total == 0 ? "共 0 个任务" : "共 \(summary.total) 项 · \(summary.description)",
+            isPaused: model.queue.isPaused,
+            recoveryCount: model.queue.recoveryCount,
+            recoveryError: model.queue.recoveryError,
             canRetryFailed: model.queue.failedCount > 0,
             canRemoveFinished: model.queue.jobs.contains { $0.state.isTerminal },
             jobs: model.queue.jobs.map { queueJob($0, model: model) }
@@ -154,7 +160,7 @@ enum ReferenceOperations {
         case .running: (state, status, note) = ("running", job.imageExportDestination == nil ? "解包中" : "导出中", nil)
         case .cancelling: (state, status, note) = ("cancelling", job.state.label, nil)
         case .succeeded:
-            (state, status, note) = ("succeeded", job.state.label, job.warnings.isEmpty ? nil : "已保存可用内容，部分效果或文件可能缺失。")
+            (state, status, note) = ("succeeded", job.outputSummary ?? job.state.label, job.outputSummary != nil ? nil : job.warnings.first)
         case .partial:
             (state, status, note) = ("partial", "部分完成", job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。")
         case .failed:
@@ -173,6 +179,7 @@ enum ReferenceOperations {
             if report.entriesSkipped > 0 { details.append("跳过 \(report.entriesSkipped)") }
             if !report.missingEntries.isEmpty { details.append("缺失 \(report.missingEntries.count)") }
         }
+        details += job.exportDetails
         if !job.xray.isEmpty { details.append("已分离 X-Ray 图片") }
         if let result = job.exportedImages, !result.isEmpty {
             details.append("新增 \(result.files.count) 张 · 跳过 \(result.skippedFiles.count) 张")
@@ -192,6 +199,12 @@ enum ReferenceOperations {
 
     private static func handleQueue(_ action: String, payload: [String: Any], model: AppModel) {
         switch action {
+        case "operationQueuePause":
+            if model.queue.isPaused { model.queue.resume() } else { model.queue.pause() }
+        case "operationQueueRestore":
+            model.queue.restoreInterrupted()
+        case "operationQueueDiscard":
+            model.queue.discardInterrupted()
         case "operationQueueRetryFailed":
             model.queue.retryAllFailed()
         case "operationQueueClearFinished":

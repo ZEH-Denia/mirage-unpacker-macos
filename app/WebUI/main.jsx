@@ -16,6 +16,8 @@ import PreferencesWorkspace from "./PreferencesWorkspace"
 import { DetailsWorkspace, ResultsWorkspace } from "./ResultsWorkspace"
 
 const iconPaths = {
+  preview: "M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z",
+  sources: "M4 4v16m5-16v16m4-14 5 14M3 7h2m3 9h2m5-5 2-.7",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   download: "M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4",
   package: "m3 7 9-4 9 4v10l-9 4-9-4V7Zm0 0 9 4 9-4M12 11v10",
@@ -217,6 +219,7 @@ function CardMenu({ context, onClose }) {
     <GlassMenu open onOpenChange={open => { if (!open) onClose() }}>
       <GlassMenuTrigger aria-label={item.title} className="!h-1 !w-1 !min-w-0 !p-0 opacity-0"/>
       <GlassMenuContent className="wallpaper-menu" sideOffset={4}>
+        <GlassMenuItem disabled={!item.canExtract} onSelect={() => act("previewPackage")}>预览包内容…</GlassMenuItem>
         <GlassMenuItem onSelect={() => act("favorite")}>{item.favorite ? "取消收藏" : "收藏"}</GlassMenuItem>
         {item.id.startsWith("local-") && <GlassMenuItem onSelect={() => act("removeImported")}>移出临时素材</GlassMenuItem>}
         <GlassMenuItem disabled={!item.canExtract} onSelect={() => act("exportItem", { select: true })}>按默认方式导出</GlassMenuItem>
@@ -315,6 +318,10 @@ function ExportBar({ state }) {
       <div><strong>{state.selected.length === 1 && state.focused?.title ? state.focused.title : selectedLabel}</strong>
         {state.selected.length === 1 && state.focused?.title && <small>{selectedLabel}</small>}</div>
     </div>
+    {state.focused?.canExtract && <GlassButton size="sm" className="compact-pill preview-trigger" aria-label="预览包内容" title="预览包内容（⌥⌘P）"
+      icon={<Icon name="preview"/>} onClick={() => send("previewPackage")}>预览</GlassButton>}
+    <GlassButton size="sm" className="square-control" aria-label="图片导出规则" title="场景质量与图片导出规则"
+      aria-pressed={state.filteredExport} icon={<Icon name="settings"/>} onClick={() => send("exportRules")}/>
     <GlassActionButton className="primary-action" material="tinted" size="xs" separateArrow={false}
       onAction={start} resetKey={reset} resetAfter={2600}
       pendingLabel={state.pendingConfirmation ? "等待确认" : status || "准备导出"}
@@ -388,13 +395,13 @@ function App() {
   const focused = state.focused ? { ...state.focused, thumbnail: focusedThumbnail } : null
   const count = state.items.length
   const selectedFilter = state.filters.find(filter => filter.id === state.filter)
-  const heading = state.filter === "all" ? "素材库" : selectedFilter?.label || "素材库"
+  const heading = state.filter === "all" ? (state.sourceSummary || "素材库") : selectedFilter?.label || "素材库"
 
   return <div className={`app-layout ${state.sidebar === false ? "no-sidebar" : ""} ${hasInspector ? "shows-inspector" : ""}`}>
     {state.sidebar === false ? <NavigationMenu state={state}/> : <Sidebar state={state}/>}
     <main className="library" hidden={!isLibrary}>
       <header className="library-header">
-        <div className="library-title"><h1>{heading}</h1><p aria-live="polite">{state.scanning ? "正在扫描…" : `${count} 项壁纸`}</p></div>
+        <div className="library-title"><h1 title={heading}>{heading}</h1><p aria-live="polite">{state.scanning ? "正在扫描…" : `${count} 项壁纸`}</p></div>
         <GlassSearch label="搜索壁纸" placeholder="搜索壁纸" height={32} buttonGlass className="library-search"
           layers={searchLayers}
           onQueryChange={value => send("search", { value })}
@@ -416,11 +423,15 @@ function App() {
           多选
         </GlassButton>
         <div className="library-tools" role="group" aria-label="素材库操作">
+          <GlassButton size="sm" className="square-control" icon={<Icon name="sources"/>}
+            aria-label="管理素材库" title="管理素材库与重复检查" onClick={() => send("libraries")}/>
           <GlassMenu>
             <GlassMenuTrigger className="square-control !border-transparent" aria-label="更多操作">
               <Icon name="more"/>
             </GlassMenuTrigger>
             <GlassMenuContent align="end">
+              <GlassMenuItem onSelect={() => send("libraries")}>管理素材库…</GlassMenuItem>
+              <GlassMenuItem onSelect={() => send("exportRules")}>图片导出规则…</GlassMenuItem>
               <GlassMenuItem onSelect={() => send("density")}>{state.compactGrid ? "标准网格" : "紧凑网格"}</GlassMenuItem>
               {state.filter === "recent" && <GlassMenuItem onSelect={() => send("clearRecent")}>清除最近使用</GlassMenuItem>}
               <GlassMenuItem onSelect={() => send("openOutputRoot")}>打开保存文件夹</GlassMenuItem>
@@ -440,6 +451,10 @@ function App() {
         </div>
       </div>
       <section className="library-scroll" aria-label="壁纸列表">
+        {(state.filteringSource || state.offlineLibraries > 0) && <div className="selection-notice">
+          {state.filteringSource && <><span>{state.sourceSummary}</span><GlassButton size="sm" className="compact-pill" onClick={() => send("showAllSources")}>全部位置</GlassButton></>}
+          {state.offlineLibraries > 0 && <button className="source-warning" onClick={() => send("libraries")}>{state.offlineLibraries} 个位置未载入</button>}
+        </div>}
         {state.hiddenSelection > 0 && <div className="selection-notice">
           <span>{state.hiddenSelection} 项已选壁纸不在当前列表</span>
           <GlassButton size="sm" className="compact-pill" onClick={() => send("clearHiddenSelection")}>清除隐藏选择</GlassButton>

@@ -138,7 +138,11 @@ func runBatchTests() async throws {
         ImageExporter.export(from: oneSource, to: root, folderName: "commit", xray: XRayLabelSummary(),
                              conflictPolicy: .overwrite, fileManager: manager)
     }
-    let exposed = await Task.detached { manager.backupCreated.wait(timeout: .now() + 3) == .success }.value
+    let exposed = await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(returning: manager.backupCreated.wait(timeout: .now() + 3) == .success)
+        }
+    }
     let quitting = queue()
     DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { manager.allowCommit.signal() }
     quitting.terminateAllChildren()

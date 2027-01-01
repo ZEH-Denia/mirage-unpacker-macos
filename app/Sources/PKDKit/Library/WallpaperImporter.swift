@@ -11,7 +11,15 @@ public enum WallpaperImporter {
     public static func resolve(_ urls: [URL]) -> WallpaperImportResult {
         var result = WallpaperImportResult()
         var seen: Set<String> = []
+        var bases: [String: WallpaperItem] = [:]
+        func baseItem(_ folder: URL) -> WallpaperItem {
+            if let item = bases[folder.path] { return item }
+            let item = LibraryScanner().makeItem(folder: folder)
+            bases[folder.path] = item
+            return item
+        }
         for supplied in urls {
+            if Task.isCancelled { break }
             let url = supplied.standardizedFileURL.resolvingSymlinksInPath()
             do {
                 guard url.isFileURL else { throw ImportError.unsupported }
@@ -20,7 +28,7 @@ public enum WallpaperImporter {
                 let pkg: URL
                 if values.isDirectory == true {
                     folder = url
-                    let item = LibraryScanner().makeItem(folder: folder)
+                    let item = baseItem(folder)
                     guard let package = item.pkgURL else { throw ImportError.noPackage }
                     pkg = package
                 } else {
@@ -31,7 +39,7 @@ public enum WallpaperImporter {
                 let package = pkg.standardizedFileURL.resolvingSymlinksInPath()
                 guard (try package.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else { throw ImportError.noPackage }
                 guard seen.insert(package.path).inserted else { continue }
-                let base = LibraryScanner().makeItem(folder: folder)
+                let base = baseItem(folder)
                 guard base.type.isEmpty || base.type == "scene" else { throw ImportError.unsupported }
                 let hash = SHA256.hash(data: Data(package.path.utf8)).map { String(format: "%02x", $0) }.joined()
                 let preview = base.previewURL.flatMap { candidate -> URL? in

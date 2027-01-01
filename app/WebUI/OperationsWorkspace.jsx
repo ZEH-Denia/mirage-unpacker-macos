@@ -64,11 +64,19 @@ function QueueWorkspace({ queue, send }) {
 
   return <section className="operation-workspace">
     <OperationsHeader title="队列" summary={queue.summary}>
-      {queue.jobs.length > 0 && <>
+      {(queue.jobs.length > 0 || queue.isPaused) && <>
+        {operationButton(queue.isPaused ? "继续" : "暂停队列", () => send("operationQueuePause"))}
         {operationButton("重试失败项", () => send("operationQueueRetryFailed"), !queue.canRetryFailed)}
         {operationButton("清除已结束", () => send("operationQueueClearFinished"), !queue.canRemoveFinished)}
       </>}
     </OperationsHeader>
+    {queue.isPaused && <p className="operation-detail" role="status">已暂停新任务，正在执行的任务会继续完成。</p>}
+    {queue.recoveryError && <p className="operation-detail" role="alert">{queue.recoveryError}</p>}
+    {queue.recoveryCount > 0 && <div className="operation-toolbar recovery-actions">
+      <span>有 {queue.recoveryCount} 个中断任务，可从未完成的任务开始。</span>
+      {operationButton("恢复", () => send("operationQueueRestore"))}
+      {operationButton("放弃恢复", () => send("operationQueueDiscard"))}
+    </div>}
     {queue.jobs.length > 0 && <div className="operation-toolbar">
       <GlassTabs size="sm" aria-label="任务范围" options={queueFilters} value={filter} onValueChange={setFilter}/>
     </div>}

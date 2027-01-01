@@ -129,25 +129,31 @@ public final class PackagePreview: @unchecked Sendable {
             }
             try Task.checkCancellation()
             onStage("读取图片尺寸与 X-Ray 图层…")
-            let files = try ExportedImage.scan(directory: root)
-            let paths = Dictionary(files.map { (String($0.url.path.dropFirst(root.path.count + 1)), $0.url) },
-                                   uniquingKeysWith: { first, _ in first })
+            let files = try ExportedImage.scan(directory: root, includeProjectPreview: true)
+            // Foundation may enumerate /private/var while returning /var for the same root.
+            let prefix = StorageScanner.canonicalPath(root) + "/"
+            let relative = try files.map { file -> (ExportedImage, String) in
+                let path = StorageScanner.canonicalPath(file.url)
+                guard path.hasPrefix(prefix) else { throw Failure("无法确定预览文件的位置") }
+                return (file, String(path.dropFirst(prefix.count)))
+            }
+            let scenePath = sceneURL.map(StorageScanner.canonicalPath)
+            let paths = Dictionary(relative.map { ($0.1, $0.0.url) }, uniquingKeysWith: { first, _ in first })
             let pairs = matchPairs(layers: layers, paths: paths)
             let normals = Set(pairs.map(\.normal))
             let xrays = Set(pairs.map(\.xray))
             var images = [Asset]()
-            for file in files {
+            for (file, path) in relative {
                 try Task.checkCancellation()
-                let path = String(file.url.path.dropFirst(root.path.count + 1))
                 let frames = frameCount(file.url)
                 let role: String
-                if sceneURL?.path == file.url.path { role = "场景整图" }
+                if scenePath == prefix + path { role = "场景整图" }
                 else if xrays.contains(file.url) { role = "X-Ray 层" }
                 else if normals.contains(file.url) { role = "正常层" }
                 else if frames > 1 { role = "动画纹理" }
                 else { role = "素材图片" }
                 let asset = Asset(kind: .image, path: path, bytes: file.bytes, image: file, frames: frames, role: role)
-                if sceneURL?.path == file.url.path { images.insert(asset, at: 0) } else { images.append(asset) }
+                if scenePath == prefix + path { images.insert(asset, at: 0) } else { images.append(asset) }
             }
             if !layers.isEmpty && pairs.isEmpty { warnings.append("发现 X-Ray 效果，无法匹配完整的图片对。") }
             return PackagePreview(lease: temp, engine: engineURL, package: package, fingerprint: identity, info: info,
@@ -231,7 +237,7 @@ extension PackagePreview {
             throw Failure("请选择一个文件夹作为保存位置。")
         }
         let tempRoot = lease.directory.deletingLastPathComponent()
-        guard !StoragePathSafety.isSameOrAncestor(StorageScanner.canonicalPath(tempRoot), of: directory.path) else {
+        guard !StoragePathSafety.isSameOrAncestor(StorageScanner.canonicalPath(tempRoot), of: StorageScanner.canonicalPath(directory)) else {
             throw Failure("保存位置不能是预览缓存目录。")
         }
 
@@ -270,13 +276,25 @@ extension PackagePreview {
             let sourceRoot = asset.kind == .image ? converted : rawRoot
             let folder = asset.kind == .image ? "图片" : "原始文件"
             guard let sourceRoot, let source = safePackageRelativeURL(asset.path, in: sourceRoot),
-                  let target = safePackageRelativeURL(folder + "/" + asset.path, in: staging),
                   let attributes = try? fm.attributesOfItem(atPath: source.path),
                   attributes[.type] as? FileAttributeType == .typeRegular,
                   (attributes[.size] as? NSNumber)?.int64Value == asset.bytes else {
                 throw Failure("找不到完整的文件：\(asset.path)")
             }
-            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            // Resolve every parent while it exists, including /var aliases on macOS.
+            let components = ([folder] + asset.path.replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/"))
+            var parent = staging
+            for component in components.dropLast() {
+                guard let next = safePackageRelativeURL(component, in: parent) else { throw Failure("无法创建保存位置") }
+                if !fm.fileExists(atPath: next.path) { try fm.createDirectory(at: next, withIntermediateDirectories: false) }
+                guard (try fm.attributesOfItem(atPath: next.path))[.type] as? FileAttributeType == .typeDirectory else {
+                    throw Failure("选中的文件和文件夹名称冲突")
+                }
+                parent = next
+            }
+            guard let name = components.last, let target = safePackageRelativeURL(name, in: parent) else {
+                throw Failure("无法创建输出文件")
+            }
             if asset.bytes < 16 * 1024 * 1024 {
                 try fm.copyItem(at: source, to: target)
             } else {

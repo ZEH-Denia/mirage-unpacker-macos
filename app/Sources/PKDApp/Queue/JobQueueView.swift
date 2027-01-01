@@ -28,7 +28,20 @@ struct JobQueueView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-            if !model.queue.jobs.isEmpty {
+            if let message = model.queue.recoveryError {
+                Text(message).foregroundStyle(.orange).padding(.horizontal)
+            }
+            if model.queue.recoveryCount > 0 {
+                HStack {
+                    Text("有 \(model.queue.recoveryCount) 个中断任务，将从未完成的任务开始。")
+                    Button("恢复") { model.queue.restoreInterrupted() }
+                    Button("放弃恢复") { model.queue.discardInterrupted() }
+                }.padding()
+            }
+            if model.queue.isPaused {
+                Text("已暂停新任务，正在执行的任务会继续完成。").font(.caption).padding(.horizontal)
+            }
+            if !model.queue.jobs.isEmpty || model.queue.isPaused {
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         filterPicker.fixedSize()
@@ -80,6 +93,9 @@ struct JobQueueView: View {
 
     private var queueActions: some View {
         Group {
+            Button(model.queue.isPaused ? "继续" : "暂停队列") {
+                if model.queue.isPaused { model.queue.resume() } else { model.queue.pause() }
+            }
             Button("重试失败项") { model.queue.retryAllFailed() }
                 .disabled(model.queue.failedCount == 0)
             Button("清除已结束") { model.queue.removeFinished() }
@@ -133,6 +149,10 @@ struct JobRow: View {
                     .lineLimit(2)
             }
 
+            if !job.exportDetails.isEmpty {
+                Text(job.exportDetails.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            }
             if !job.xray.isEmpty {
                 StatusTag(
                     symbol: "eye",
@@ -227,6 +247,7 @@ struct JobRow: View {
     }
 
     private var statusLabel: String {
+        if let output = job.outputSummary { return output }
         switch job.state {
         case .inspecting: return "准备中"
         case .running: return job.imageExportDestination == nil ? "解包中" : "导出中"
@@ -242,8 +263,8 @@ struct JobRow: View {
             return job.imageExportDestination == nil ? "解包失败，可以重试。" : "无法导出图片，可以重试。"
         case .partial:
             return job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"
-        case .succeeded where !job.warnings.isEmpty:
-            return "已保存可用内容，部分效果或文件可能缺失。"
+        case .succeeded where job.outputSummary == nil:
+            return job.warnings.first
         default:
             return nil
         }
@@ -269,5 +290,26 @@ struct JobRow: View {
             }
         }
         .font(.callout)
+    }
+}
+
+extension ExtractJob {
+    var outputSummary: String? {
+        guard case .succeeded = state, let output = exportedImages, output.isEmpty else { return nil }
+        if output.duplicateCount > 0 { return "已去重" }
+        if output.filteredCount > 0 { return "无匹配图片" }
+        return nil
+    }
+
+    var exportDetails: [String] {
+        var lines: [String] = []
+        if let report = sceneReport { lines.append(report.summary) }
+        if let result = exportedImages {
+            if result.filteredCount > 0 { lines.append("筛除 \(result.filteredCount) 张") }
+            if result.duplicateCount > 0 { lines.append("去重 \(result.duplicateCount) 张") }
+        }
+        if automaticRetryCount > 0 { lines.append("自动重试 \(automaticRetryCount) 次") }
+        if case .failed(let cause) = state { lines.append(cause) }
+        return lines
     }
 }

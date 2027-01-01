@@ -48,3 +48,5 @@ jobs:
           bash app/scripts/make-app.sh
           test -s app/dist/PKD.app/Contents/Resources/ReferencePreview/main.js
           test -s app/dist/PKD.app/Contents/Resources/ReferencePreview/styles.css
+      - name: Verify the bundled WebKit workspace and Swift bridge
+        run: bash tools/dev/studio-bridge-tests.sh

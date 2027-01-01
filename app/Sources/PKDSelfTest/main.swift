@@ -60,6 +60,26 @@ if CommandLine.arguments.contains("--storage-safety") {
 
 // MARK: - 队列集成测试入口（pkd-selftest --queue <pkg>）
 
+if CommandLine.arguments.contains("--package-preview") {
+    do { try await runPackagePreviewTests(); print("✅ 包预览与选择导出通过"); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--render-quality") {
+    do { try await runRenderQualityTests(); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--batch") {
+    do { try await runBatchTests(); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--catalog") {
+    do { try runCatalogTests(); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
 if CommandLine.arguments.contains("--library-identity") {
     do {
         try await runLibraryIdentityTests()

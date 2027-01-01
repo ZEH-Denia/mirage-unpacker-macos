@@ -91,6 +91,10 @@ fi
 
 echo "==> 2 单元测试"
 run_stage "首次设置与升级兼容" 11 "$LOG_DIR/first-run-settings.log" "$SELFTEST" --first-run-settings
+run_stage "三档质量与 X-Ray 合成" 36 "$LOG_DIR/quality.log" "$SELFTEST" --render-quality
+run_stage "智能批量导出与中断恢复" "" "$LOG_DIR/batch.log" "$SELFTEST" --batch
+run_stage "包预览与选择导出" "" "$LOG_DIR/package-preview.log" "$SELFTEST" --package-preview
+run_stage "多素材库与文件去重" 11 "$LOG_DIR/catalog.log" "$SELFTEST" --catalog
 run_stage "素材库身份与历史" "" "$LOG_DIR/library-identity.log" "$SELFTEST" --library-identity
 UNIT_LOG="$LOG_DIR/unit.log"
 if "$SELFTEST" >"$UNIT_LOG" 2>&1; then

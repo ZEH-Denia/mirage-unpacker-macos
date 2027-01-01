@@ -235,6 +235,7 @@ struct WallpaperGridView: View {
                     }
                     .id("\(item.id):\(model.thumbnailRevision)")
                     .contextMenu {
+                        Button("预览包内容…") { model.openPreview(item) }.disabled(!item.isExtractable)
                         Button(model.collections.favoriteIDs.contains(item.id) ? "取消收藏" : "收藏") { model.toggleFavorite(item) }
                         if item.id.hasPrefix("local-") {
                             Button("移出临时素材") { model.removeImported(item) }
