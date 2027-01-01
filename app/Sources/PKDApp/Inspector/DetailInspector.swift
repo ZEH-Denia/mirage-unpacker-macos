@@ -127,12 +127,12 @@ struct DetailInspector: View {
 
     private func actions(_ item: WallpaperItem) -> some View {
         VStack(spacing: PKD.Space.xs) {
-            Button("预览包内容…") { model.openPreview(item) }
+            Button("预览壁纸") { model.openPreview(item) }
                 .disabled(!item.isExtractable).pkdPillButton().controlSize(.small)
             Button {
                 model.toggleFavorite(item)
             } label: {
-                Label(model.collections.favoriteIDs.contains(item.id) ? "已收藏" : "收藏", systemImage: model.collections.favoriteIDs.contains(item.id) ? "star.fill" : "star")
+                Label(model.collections.favoriteIDs.contains(item.id) ? "已收藏" : "收藏", systemImage: model.collections.favoriteIDs.contains(item.id) ? "heart.fill" : "heart")
             }
             .pkdPillButton()
             .controlSize(.small)

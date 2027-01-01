@@ -21,13 +21,16 @@ private final class QueueDisplayOptions: ObservableObject {
 
 struct JobQueueView: View {
     @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var appearance: AppearanceSettings
     @StateObject private var display = QueueDisplayOptions()
     private var visibleJobs: [ExtractJob] { model.queue.jobs.filter { display.filter.matches($0.state) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
+            if !model.queue.jobs.isEmpty {
+                Text(summary)
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding(.horizontal, PKD.Layout.pageInset).padding(.vertical, PKD.Space.s)
+            }
             if let message = model.queue.recoveryError {
                 Text(message).foregroundStyle(.orange).padding(.horizontal)
             }
@@ -78,18 +81,13 @@ struct JobQueueView: View {
                 }
                 .listStyle(.inset)
                 .scrollContentBackground(.hidden)
-                .scrollIndicators(.hidden)
-                .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
-                .pkdWorkspacePanel()
-                .padding(.horizontal, PKD.Layout.libraryInset)
-                .padding(.bottom, PKD.Space.m)
             }
         }
     }
 
     private var filterPicker: some View {
         PKDChoicePicker(title: "任务范围", selection: $display.filter,
-                        options: QueueDisplayOptions.Filter.allCases, label: \.rawValue, showsTitle: false)
+                        options: QueueDisplayOptions.Filter.allCases, label: \.rawValue)
             .frame(maxWidth: 360)
     }
 
@@ -110,10 +108,6 @@ struct JobQueueView: View {
             }
         }
         .pkdPillButton()
-    }
-
-    private var header: some View {
-        PageHeader(title: "队列", subtitle: summary, titleFont: appearance.pageTitleFont)
     }
 
     private var summary: String {

@@ -45,18 +45,9 @@ final class LogController: ObservableObject {
     private var lineCount = 0
     /// 检查器折叠时 textView 为 nil，此时先缓存；展开后回放，避免日志出现空洞
     private var backlog: [LogSink.Line] = []
-    private var cachedReferenceText: String?
 
     /// 是否已有内容（用于空状态提示）
     @Published private(set) var hasContent = false
-
-    /// The reference inspector reads the same bounded display buffer as the native view.
-    var referenceText: String {
-        if let cachedReferenceText { return cachedReferenceText }
-        let text = textView?.string ?? backlog.map(\.text).joined(separator: "\n")
-        cachedReferenceText = text
-        return text
-    }
 
     private static let defaultAttributes: [NSAttributedString.Key: Any] = [
         .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
@@ -64,7 +55,6 @@ final class LogController: ObservableObject {
     ]
 
     func attach(_ textView: NSTextView) {
-        cachedReferenceText = nil
         self.textView = textView
         guard !backlog.isEmpty else { return }
         let pending = backlog
@@ -74,7 +64,6 @@ final class LogController: ObservableObject {
 
     func append(_ lines: [LogSink.Line]) {
         guard !lines.isEmpty else { return }
-        cachedReferenceText = nil
         guard textView?.textStorage != nil else {
             backlog.append(contentsOf: lines)
             if backlog.count > 6000 {
@@ -89,7 +78,6 @@ final class LogController: ObservableObject {
     func clear() {
         textView?.textStorage?.setAttributedString(NSAttributedString())
         backlog.removeAll()
-        cachedReferenceText = nil
         lineCount = 0
         hasContent = false
     }

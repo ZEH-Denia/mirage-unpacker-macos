@@ -145,7 +145,6 @@ final class AppearanceSettings: ObservableObject {
         min(thumbnailRange.upperBound, max(thumbnailRange.lowerBound, width))
     }
 
-
     @Published var fontScale: FontScale {
         didSet { defaults.set(fontScale.rawValue, forKey: Keys.font) }
     }
@@ -211,29 +210,6 @@ final class AppearanceSettings: ObservableObject {
     }
 
     /// 列表行垂直内边距
-    var rowPadding: CGFloat {
-        switch density {
-        case .compact: return 2
-        case .standard: return 6
-        }
-    }
-
-    /// 网格卡片最小宽度：密度直接决定一屏能放几列
-    var gridMin: CGFloat { thumbnailSize }
-
-    var gridMax: CGFloat {
-        gridMin + 80
-    }
-
-    /// 网格间距
-    var gridSpacing: CGFloat {
-        switch density {
-        case .compact: return 10
-        case .standard: return 16
-        }
-    }
-
-    /// 卡片标题字号：跟随「字号」设置
     var cardTitleFont: Font {
         switch fontScale {
         case .small: return .footnote
@@ -243,22 +219,6 @@ final class AppearanceSettings: ObservableObject {
     }
 
     /// 卡片内边距
-    var cardPadding: CGFloat {
-        switch density {
-        case .compact: return 12
-        case .standard: return 16
-        }
-    }
-
-    var pageTitleFont: Font {
-        switch fontScale {
-        case .small: return .body
-        case .standard: return .title3
-        case .large: return .title2
-        }
-    }
-
-    /// 正文
     var bodyFont: Font {
         switch fontScale {
         case .small: return .callout
@@ -283,10 +243,6 @@ final class AppearanceSettings: ObservableObject {
 
     func applyTheme() {
         NSApp?.appearance = nsAppearance
-    }
-
-    var hasCustomStyle: Bool {
-        theme != .system || accent != .system || glassMode != .native || motionMode != .system
     }
 
     func useSystemStyle() {

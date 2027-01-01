@@ -4,7 +4,6 @@ import PKDKit
 
 struct StorageView: View {
     @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var appearance: AppearanceSettings
 
     private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -63,7 +62,9 @@ struct StorageView: View {
     }
 
     private var header: some View {
-        PageHeader(title: "存储", subtitle: summaryLine, titleFont: appearance.pageTitleFont) {
+        HStack {
+            Text(summaryLine).font(.callout).foregroundStyle(.secondary)
+            Spacer()
             HStack(spacing: PKD.Space.xs) {
                 Button(allSelected ? "取消全选" : "全选") {
                     if allSelected {
@@ -87,6 +88,8 @@ struct StorageView: View {
             }
             .pkdPillButton()
         }
+        .padding(.horizontal, PKD.Layout.pageInset)
+        .padding(.vertical, PKD.Space.s)
     }
 
     private var warnings: some View {
@@ -130,11 +133,6 @@ struct StorageView: View {
         }
         .listStyle(.inset)
         .scrollContentBackground(.hidden)
-        .scrollIndicators(.hidden)
-        .clipShape(RoundedRectangle(cornerRadius: PKD.Radius.panel))
-        .pkdWorkspacePanel()
-        .padding(.horizontal, PKD.Layout.libraryInset)
-        .padding(.bottom, PKD.Space.m)
     }
 
     /// 只允许选中「可清理」的条目，未知/只读条目不会被全选或误选。

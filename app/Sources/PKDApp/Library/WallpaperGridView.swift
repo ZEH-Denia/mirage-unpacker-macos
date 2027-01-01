@@ -122,6 +122,7 @@ struct WallpaperGridView: View {
                         cell(item, thumbnailPixels: thumb)
                             .id(item.id)
                             .focusable()
+                            .focusEffectDisabled(appearance.showThumbnails && model.selection.contains(item.id))
                             .focused($focusedID, equals: item.id)
                             .onKeyPress(keys: [.space], phases: .down) { key in
                                 guard key.modifiers.isDisjoint(with: [.command, .control, .option]),
@@ -158,15 +159,15 @@ struct WallpaperGridView: View {
                 }
             }
             .accessibilityLabel(appearance.showThumbnails ? "壁纸网格" : "壁纸列表")
-            .onAppear {
-                // Return from preview to the selected wallpaper, including after stepping.
-                if let item = model.focusedItem {
-                    proxy.scrollTo(item.id)
+            .task(id: layout.columnCount) {
+                // Defer until the split view has restored its columns and assigned the grid width.
+                guard let item = model.focusedItem else { return }
+                await Task.yield()
+                guard !Task.isCancelled, model.focusedItem?.id == item.id else { return }
+                proxy.scrollTo(item.id, anchor: .center)
+                if focusedID == nil, !(NSApp.keyWindow?.firstResponder is NSTextView) {
                     focusedID = item.id
                 }
-            }
-            .onChange(of: appearance.showThumbnails) { _, _ in
-                if let item = model.focusedItem { proxy.scrollTo(item.id) }
             }
             .onChange(of: focusedID) { _, id in
                 if id != nil { keyboardTarget = nil }
@@ -241,11 +242,8 @@ struct WallpaperGridView: View {
               let destination = layout.destination(from: current, count: items.count, key: key.key) else {
             return .ignored
         }
-        if key.modifiers.contains(.shift), model.selectionAnchor == nil {
-            model.selectionAnchor = id
-        }
         let next = items[destination].id
-        model.selectWallpaper(next, extend: false, range: key.modifiers.contains(.shift), fromGrid: false)
+        model.moveGridFocus(from: id, to: next, extending: key.modifiers.contains(.shift))
         keyboardTarget = next
         proxy.scrollTo(next)
         focusedID = next

@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
         case all
         case favorites
         case recent
+        case local
 
         var id: String { rawValue }
 
@@ -32,6 +33,7 @@ final class AppModel: ObservableObject {
             case .all: return "全部壁纸"
             case .favorites: return "收藏"
             case .recent: return "最近使用"
+            case .local: return "本地壁纸"
             }
         }
     }
@@ -71,11 +73,10 @@ final class AppModel: ObservableObject {
             filteredItemsCache = nil
             sortedLibraryItemsCache = nil
             libraryItemPositions = nil
-            libraryCountsCache = nil
         }
     }
     @Published var selection: Set<String> = []
-    @Published private(set) var searchRevision: UInt64 = 0
+    @Published var searchFocusRequest: UInt64 = 0
     @Published var searchText: String = "" {
         didSet {
             if oldValue != searchText { filteredItemsCache = nil }
@@ -85,6 +86,8 @@ final class AppModel: ObservableObject {
     @Published var nav: NavItem = .library(.all) {
         didSet {
             guard nav != oldValue else { return }
+            closePreview()
+            isDetailSheetPresented = false
             filteredItemsCache = nil
             // 离开素材库时清掉多选：否则工具栏的「解包所选」会在队列页仍然亮着
             if !nav.isLibrary {
@@ -112,6 +115,10 @@ final class AppModel: ObservableObject {
     @Published private(set) var additionalLibraries: [URL] = []
     @Published private(set) var libraryFocus: String?
     @Published var studioPanel: StudioPanel?
+    @Published private(set) var previewItem: WallpaperItem?
+    private var previewOrder: [String] = []
+    private var previewIndex = 0
+    var importedCount: Int { importedItems.count }
     @Published var libraryError: String?
     @Published var preferencesError: String?
     private var needsSourceBackup = false
@@ -122,6 +129,29 @@ final class AppModel: ObservableObject {
     private var sourceIDs: [String: String] = [:]
     private var duplicateIDs: Set<String>?
     private var batchResults: [UUID: [URL]] = [:]
+    @Published private(set) var exportFeedback: String?
+    private var clearFeedback: Task<Void, Never>?
+
+    private func reportBatch(_ id: UUID) {
+        let jobs = queue.jobs.filter { $0.batchID == id }
+        guard !jobs.isEmpty else { return }
+        let completed = jobs.filter { $0.state == .succeeded && $0.exportedImages?.isEmpty == false }.count
+        let attention = jobs.filter { $0.state.canRetry }.count
+        if attention > 0 {
+            exportFeedback = "\(attention) 项需处理，请查看导出队列"
+        } else if jobs.contains(where: { $0.state == .cancelled }) {
+            exportFeedback = completed == 0 ? "导出已取消" : "已导出 \(completed) 张，其余已取消"
+        } else if completed == 0 {
+            exportFeedback = "未新增图片，请查看导出队列"
+        } else {
+            exportFeedback = "已导出 \(completed) 张壁纸"
+        }
+        clearFeedback?.cancel()
+        clearFeedback = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { self?.exportFeedback = nil }
+        }
+    }
     var revealBatch: ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     weak var libraryWindow: NSWindow?
     /// 侧栏可见性（@State 在本工具链不可用，状态一律放这里）
@@ -158,8 +188,6 @@ final class AppModel: ObservableObject {
 
     /// 卡片、详情和筛选共用预读结果。
     @Published private(set) var xrayStatus: [String: XRayStatus] = [:]
-    /// 仅在「含 X-Ray」的素材集合变化时更新。
-    @Published private(set) var xrayMembershipRevision: UInt64 = 0
 
     private static let sortKey = "pkd.library.sort"
 
@@ -202,17 +230,6 @@ final class AppModel: ObservableObject {
     private var filteredItemsCache: [WallpaperItem]?
     private var sortedLibraryItemsCache: (locale: Locale, items: [WallpaperItem])?
     private var libraryItemPositions: [String: Int]?
-    private var libraryCountsCache: LibraryCounts?
-
-    private struct LibraryCounts {
-        var total = 0
-        var extractable = 0
-        var extracted = 0
-        var favorites = 0
-        var recent = 0
-        var packageSize = ""
-    }
-
     private let packageInfoCache = PackageInfoCache(directory: DevelopmentEnvironment.root?.appendingPathComponent("Cache"))
 
     // MARK: - 窗口布局
@@ -330,7 +347,9 @@ final class AppModel: ObservableObject {
             self?.handleFinished(job)
         }
         queue.onBatchFinished = { [weak self] id in
-            guard let self, let results = self.batchResults.removeValue(forKey: id),
+            guard let self else { return }
+            self.reportBatch(id)
+            guard let results = self.batchResults.removeValue(forKey: id),
                   self.settings.openFinderWhenDone, !results.isEmpty else { return }
             self.revealBatch(results)
         }
@@ -338,7 +357,6 @@ final class AppModel: ObservableObject {
         collections.objectWillChange.sink { [weak self] _ in
             guard let self else { return }
             self.objectWillChange.send()
-            self.libraryCountsCache = nil
             if self.filter == .favorites || self.filter == .recent {
                 self.filteredItemsCache = nil
             }
@@ -349,7 +367,6 @@ final class AppModel: ObservableObject {
             .sink { [weak self] _ in
                 guard let self else { return }
                 self.objectWillChange.send()
-                self.libraryCountsCache = nil
                 if self.exportFilter != .any {
                     self.filteredItemsCache = nil
                 }
@@ -569,6 +586,7 @@ final class AppModel: ObservableObject {
             case .all: return true
             case .favorites: return collections.favoriteIDs.contains(item.id)
             case .recent: return collections.visits[item.id] != nil
+            case .local: return item.id.hasPrefix("local-")
             }
         }
 
@@ -609,12 +627,11 @@ final class AppModel: ObservableObject {
         return libraryItemPositions?[id].map { items[$0] }
     }
 
-    var selectedItems: [WallpaperItem] {
-        selection.isEmpty ? [] : items.filter { selection.contains($0.id) }
-    }
-
     func clearHiddenSelection() {
         selection.formIntersection(filteredItems.map(\.id))
+        if let anchor = selectionAnchor, !selection.contains(anchor) {
+            selectionAnchor = selection.count == 1 ? selection.first : nil
+        }
     }
 
     var visibleExportSelection: [WallpaperItem] {
@@ -657,54 +674,9 @@ final class AppModel: ObservableObject {
         return match
     }
 
-    private var libraryCounts: LibraryCounts {
-        if let cached = libraryCountsCache { return cached }
-
-        let historyEntries = history.entries
-        let favoriteIDs = collections.favoriteIDs
-        let visits = collections.visits
-        var counts = LibraryCounts()
-        var packageBytes: Int64 = 0
-        for item in items {
-            if let focus = libraryFocus, sourceIDs[item.id] != focus { continue }
-            if let duplicateIDs, !duplicateIDs.contains(item.id) { continue }
-            counts.total += 1
-            if item.isExtractable {
-                counts.extractable += 1
-                packageBytes += item.pkgSize
-            }
-            if historyEntries[item.id] != nil { counts.extracted += 1 }
-            if favoriteIDs.contains(item.id) { counts.favorites += 1 }
-            if visits[item.id] != nil { counts.recent += 1 }
-        }
-        counts.packageSize = ByteCountFormatter.string(fromByteCount: packageBytes, countStyle: .file)
-        libraryCountsCache = counts
-        return counts
-    }
-
-    var totalPkgSize: String { libraryCounts.packageSize }
-    var extractableCount: Int { libraryCounts.extractable }
-
     /// 「队列」页签角标：未结束的任务数（排队中 + 进行中）
     var queueBadgeCount: Int {
         queue.jobs.filter { !$0.state.isTerminal }.count + queue.recoveryCount
-    }
-
-    var extractedCount: Int { libraryCounts.extracted }
-
-    var notExtractedCount: Int {
-        max(0, libraryCounts.total - extractedCount)
-    }
-
-    /// 侧栏某个导航项右侧的计数；队列用未完成任务数
-    func badgeCount(for item: NavItem) -> Int? {
-        switch item {
-        case .library(.all): return libraryCounts.total
-        case .library(.favorites): return libraryCounts.favorites
-        case .library(.recent): return libraryCounts.recent
-        case .queue: return queueBadgeCount > 0 ? queueBadgeCount : nil
-        case .storage: return nil
-        }
     }
 
     // MARK: - 窗口布局与面板折叠
@@ -735,11 +707,19 @@ final class AppModel: ObservableObject {
         selectionAnchor = id
     }
 
+    func moveGridFocus(from current: String, to next: String, extending: Bool) {
+        // While explicitly checking a batch, arrows move focus. Return toggles a check.
+        guard !isMultiSelecting || extending else { return }
+        if extending && selectionAnchor == nil { selectionAnchor = current }
+        selectWallpaper(next, extend: false, range: extending, fromGrid: false)
+    }
+
     func selectAllInCurrentContext() {
         if case .storage = nav {
             selectAllStorage(nil)
         } else {
             selection = Set(filteredItems.filter(\.isExtractable).map(\.id))
+            selectionAnchor = nil
         }
     }
 
@@ -761,6 +741,10 @@ final class AppModel: ObservableObject {
         let compact = width <= PKD.Breakpoint.inspectorCollapse
         if compact != compactDetailMode {
             compactDetailMode = compact
+            if !compact, isDetailSheetPresented {
+                isDetailSheetPresented = false
+                setInspectorPresented(true)
+            }
         }
 
         // 检查器：窄了自动收起，宽回来按用户原意恢复
@@ -791,6 +775,7 @@ final class AppModel: ObservableObject {
     /// 用户主动切换检查器：清掉自动折叠标记，避免放大时被「恢复」覆盖
     func toggleInspector() {
         if compactDetailMode {
+            autoCollapsedInspector = false
             if isDetailSheetPresented {
                 isDetailSheetPresented = false
             } else if let item = focusedItem {
@@ -851,7 +836,6 @@ final class AppModel: ObservableObject {
     }
 
     func clearLibraryFilters() {
-        searchRevision &+= 1
         onlyXRay = false
         exportFilter = .any
         searchText = ""
@@ -859,12 +843,17 @@ final class AppModel: ObservableObject {
 
     func openLibraryManagement() {
         guard isReady, pendingConfirm == nil, exportGallery == nil, studioPanel == nil else { return }
+        closePreview()
         // A user-initiated Settings action must present its sheet in the library.
         if let window = libraryWindow {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
         studioPanel = .libraries
+    }
+
+    var workspaceTitle: String {
+        nav.isLibrary && filteringSource ? sourceSummary : nav.title
     }
 
     var sourceSummary: String {
@@ -876,10 +865,17 @@ final class AppModel: ObservableObject {
     var offlineLibraryCount: Int { librarySections.filter { $0.issue != nil }.count }
     var filteringSource: Bool { libraryFocus != nil || duplicateIDs != nil }
 
+    func navigateLibrary(_ filter: LibraryFilter) {
+        guard nav != .library(filter) || filteringSource || previewItem != nil else { return }
+        closePreview()
+        showLibrary()
+        nav = .library(filter)
+    }
+
     func showLibrary(_ source: String? = nil, duplicates: Set<String>? = nil) {
+        closePreview()
         libraryFocus = source
         duplicateIDs = duplicates
-        libraryCountsCache = nil
         filteredItemsCache = nil
         selection.removeAll()
         selectionAnchor = nil
@@ -908,8 +904,48 @@ final class AppModel: ObservableObject {
     func openPreview(_ item: WallpaperItem?) {
         guard isReady, studioPanel == nil, exportGallery == nil, pendingConfirm == nil,
               let item, item.isExtractable else { return }
+        guard previewItem == nil else { return }
+        isDetailSheetPresented = false
+        // Freeze navigation before recording the visit, particularly in Recents.
+        previewOrder = filteredItems.filter(\.isExtractable).map(\.id)
+        if let index = previewOrder.firstIndex(of: item.id) {
+            previewIndex = index
+        } else {
+            previewOrder = [item.id]
+            previewIndex = 0
+        }
+        previewItem = item
         markVisited(item)
-        studioPanel = .preview(item)
+    }
+
+    private func previewNeighbor(_ offset: Int) -> (Int, WallpaperItem)? {
+        guard previewItem != nil, offset == -1 || offset == 1 else { return nil }
+        var index = previewIndex + offset
+        while previewOrder.indices.contains(index) {
+            if let item = libraryItem(withID: previewOrder[index]), item.isExtractable { return (index, item) }
+            index += offset
+        }
+        return nil
+    }
+
+    func canStepPreview(_ offset: Int) -> Bool { previewNeighbor(offset) != nil }
+
+    func stepPreview(_ offset: Int) {
+        guard pendingConfirm == nil, studioPanel == nil, exportGallery == nil,
+              let (index, item) = previewNeighbor(offset) else { return }
+        previewIndex = index
+        previewItem = item
+        markVisited(item)
+    }
+
+    func closePreview() {
+        guard let item = previewItem else { return }
+        previewItem = nil
+        previewOrder.removeAll()
+        if selection.count <= 1, filteredItems.contains(where: { $0.id == item.id }) {
+            selection = [item.id]
+            selectionAnchor = item.id
+        }
     }
 
     func applyExportPreferences(_ next: ExportPreferences) {
@@ -938,7 +974,6 @@ final class AppModel: ObservableObject {
         let scoped = DevelopmentEnvironment.root == nil
         let roots = scoped ? LibraryCatalog.uniqueRoots([root] + additionalLibraries) : [root]
         duplicateIDs = nil
-        libraryCountsCache = nil
         filteredItemsCache = nil
         if displayedRoots != roots {
             libraryFocus = nil
@@ -1046,7 +1081,6 @@ final class AppModel: ObservableObject {
 
     private func xrayMembershipDidChange() {
         if onlyXRay { filteredItemsCache = nil }
-        xrayMembershipRevision &+= 1
     }
 
     func loadInfo(for item: WallpaperItem) {
@@ -1083,7 +1117,7 @@ final class AppModel: ObservableObject {
     }
 
     func requestExtraction() {
-        requestExtraction(for: extractableSelection)
+        requestExtraction(for: previewItem.map { [$0] } ?? visibleExportSelection)
     }
 
     func setExportChoice(_ choice: SceneImageContent) {
@@ -1140,6 +1174,7 @@ final class AppModel: ObservableObject {
             return
         }
 
+        exportFeedback = nil
         let created = queue.enqueue(
             items: fresh,
             settings: settings,
@@ -1280,7 +1315,6 @@ final class AppModel: ObservableObject {
             isImporting = false
             if !selected.isEmpty {
                 libraryFocus = nil
-                libraryCountsCache = nil
                 duplicateIDs = nil
                 filteredItemsCache = nil
                 nav = .library(.all)
@@ -1298,6 +1332,7 @@ final class AppModel: ObservableObject {
     func removeImported(_ item: WallpaperItem) {
         guard item.id.hasPrefix("local-") else { return }
         importedItems.removeAll { $0.id == item.id }
+        if importedItems.isEmpty && filter == .local { navigateLibrary(.all) }
         items.removeAll { $0.id == item.id }
         selection.remove(item.id)
     }

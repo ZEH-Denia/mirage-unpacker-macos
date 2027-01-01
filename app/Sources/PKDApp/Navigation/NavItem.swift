@@ -28,7 +28,8 @@ enum NavItem: Hashable, Identifiable {
     var icon: String {
         switch self {
         case .library(.all): return "square.grid.2x2"
-        case .library(.favorites): return "star"
+        case .library(.favorites): return "heart"
+        case .library(.local): return "folder"
         case .library(.recent): return "clock"
         case .queue: return "tray.full"
         case .storage: return "externaldrive"

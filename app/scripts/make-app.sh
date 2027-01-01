@@ -8,7 +8,6 @@ APP="$ROOT/dist/PKD.app"
 mkdir -p "$ROOT/dist"
 # 先让旧构建凭据失效，保留上一个通过验证的安装包。
 : > "$ROOT/dist/.pkd-receipt"
-WINDOW_ASSETS="$ROOT/.build/pkd-reference-preview/ReferencePreview"
 TAG_VERSION="$(git -C "$REPO" describe --tags --exact-match HEAD 2>/dev/null || true)"
 TAG_VERSION="${TAG_VERSION#v}"
 VERSION="${PKD_VERSION:-${TAG_VERSION:-$(tr -d '\n' < "$REPO/VERSION")}}"
@@ -22,7 +21,6 @@ fi
 
 echo "==> 编译 release"
 cd "$ROOT"
-bash "$ROOT/WebUI/build-preview.sh"
 swift build -c release --disable-sandbox --product PKD
 
 if [ ! -x "$REPO/tools/bin/repkg" ]; then
@@ -46,7 +44,6 @@ fi
 echo "==> 组装 bundle"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
-ditto "$WINDOW_ASSETS" "$APP/Contents/Resources/ReferencePreview"
 
 cp "$ROOT/.build/release/PKD" "$APP/Contents/MacOS/PKD"
 chmod +x "$APP/Contents/MacOS/PKD"

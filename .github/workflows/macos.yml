@@ -27,10 +27,6 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: "8.0.x"
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: "22"
-          package-manager-cache: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -43,10 +39,7 @@ jobs:
         run: DOTNET="$(command -v dotnet)" bash tools/build-repkg.sh
       - name: Run offline Swift and synthetic scene tests
         run: bash app/scripts/verify.sh
-      - name: Build WebUI and assemble app
-        run: |
-          bash app/scripts/make-app.sh
-          test -s app/dist/PKD.app/Contents/Resources/ReferencePreview/main.js
-          test -s app/dist/PKD.app/Contents/Resources/ReferencePreview/styles.css
-      - name: Verify the bundled WebKit workspace and Swift bridge
-        run: bash tools/dev/studio-bridge-tests.sh
+      - name: Assemble native application
+        run: bash app/scripts/make-app.sh
+      - name: Test native windows and export lifecycle
+        run: bash tools/dev/native-ui-tests.sh

@@ -2,12 +2,11 @@ import SwiftUI
 import PKDKit
 
 enum StudioPanel: Identifiable {
-    case libraries, rules, preview(WallpaperItem)
+    case libraries, rules
     var id: String {
         switch self {
         case .libraries: return "libraries"
         case .rules: return "rules"
-        case .preview(let item): return "preview-" + item.id
         }
     }
 }
@@ -33,17 +32,10 @@ struct ExportPreferences: Codable, Equatable {
 struct StudioSheet: View {
     let panel: StudioPanel
     @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var appearance: AppearanceSettings
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         switch panel {
         case .libraries: LibraryLocationsView()
         case .rules: ExportRulesView(initial: model.batch)
-        case .preview(let item):
-            PackagePreviewView(item: item, engineURL: model.queue.engineURL, cleanStaticLayers: model.batch.cleanStaticLayers,
-                               quality: model.batch.quality, reduceMotion: appearance.reducesMotion(system: reduceMotion), xrayComparison: { normal, layer in
-                AnyView(XRayComparisonView(normalURL: normal, xrayURL: layer))
-            })
         }
     }
 }

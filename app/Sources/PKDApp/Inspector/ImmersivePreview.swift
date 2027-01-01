@@ -163,7 +163,7 @@ private struct PreviewStage: View {
     private var previewTitle: some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(item.title).font(.headline).truncationMode(.middle)
-            Text(subtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text(model.exportFeedback ?? subtitle).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         }
         .lineLimit(1)
         .frame(width: compact ? 146 : min(240, width * 0.18), alignment: .leading)

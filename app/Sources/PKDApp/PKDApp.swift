@@ -10,35 +10,29 @@ struct PKDApp: App {
     @StateObject private var updater = AppUpdater()
 
     init() {
-        // 本应用统一使用 overlay 滚动条。
-        //
-        // 系统偏好是「显示滚动条：自动」且接了鼠标时，`NSScroller.preferredScrollerStyle`
-        // 就是 `.legacy`——AppKit 会给每个滚动视图画一条常驻的白色轨道。侧栏是半透明灰底，
-        // 这条白底非常突兀；而 SwiftUI 的列表每次更新都会把 `scrollerStyle` 重置回系统偏好，
-        // 所以逐个滚动视图设 `.overlay` 会被立刻撤销（实测 1 秒内退回 legacy）。
-        //
-        // 这个键只写进应用自己的 defaults 域，不改系统设置；AppKit 读到后
-        // preferredScrollerStyle 直接变成 overlay，SwiftUI 再怎么重置也只会重置成 overlay。
-        UserDefaults.standard.set("WhenScrolling", forKey: "AppleShowScrollBars")
+        // Older builds overrode the system preference in the app's own domain.
+        let defaults = UserDefaults.standard
+        if let id = Bundle.main.bundleIdentifier,
+           defaults.persistentDomain(forName: id)?["AppleShowScrollBars"] as? String == "WhenScrolling" {
+            defaults.removeObject(forKey: "AppleShowScrollBars")
+        }
 
         // 1.3.0 及更早版本的皮肤参数已废弃
         AppearanceSettings.purgeLegacyKeys()
     }
 
     var body: some Scene {
-        WindowGroup(mainWindowTitle) {
+        Window(mainWindowTitle, id: "library") {
             Group {
                 if model.isReady {
                     RootView()
                 } else {
-                    ReferencePane(surface: .firstRun) { FirstRunGuide(model: model) }
+                    FirstRunGuide(model: model)
                 }
             }
                 .environmentObject(model)
                 .environmentObject(appearance)
                 .environmentObject(accessibility)
-                .foregroundStyle(PKD.Palette.ink)
-                .background { PKDWindowChrome(compactToolbar: !model.isReady, hidesTitle: usesReferenceChrome) }
                 .onAppear { appearance.applyTheme() }
                 .alert(item: $updater.failure) { failure in
                     Alert(
@@ -51,7 +45,8 @@ struct PKDApp: App {
                     )
                 }
         }
-        .defaultSize(width: 1100, height: 740)
+        .defaultSize(width: 1120, height: 750)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(after: .appInfo) {
@@ -64,14 +59,14 @@ struct PKDApp: App {
             CommandGroup(after: .newItem) {
                 Button("打开壁纸包…") { model.chooseLocalPackages() }
                     .keyboardShortcut("o", modifiers: .command)
-                    .disabled(!model.isReady || model.isImporting)
-                Button("预览包内容…") { model.openPreview(model.focusedItem) }
+                    .disabled(!model.isReady || model.previewItem != nil || model.isImporting)
+                Button("预览壁纸") { model.openPreview(model.focusedItem) }
                     .keyboardShortcut("p", modifiers: [.command, .option])
-                    .disabled(!model.isReady || model.focusedItem?.isExtractable != true)
+                    .disabled(!model.isReady || model.previewItem != nil || model.focusedItem?.isExtractable != true)
                 Button("管理素材库…") { model.openLibraryManagement() }
                     .disabled(!model.isReady)
                 Button("合成画质…") { model.studioPanel = .rules }
-                    .disabled(!model.isReady)
+                    .disabled(!model.isReady || model.studioPanel != nil || model.pendingConfirm != nil || model.exportGallery != nil)
                 Button("刷新素材库") {
                     model.refreshCurrentContext()
                 }
@@ -82,25 +77,25 @@ struct PKDApp: App {
                     model.requestExtraction()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!model.isReady || model.extractableSelection.isEmpty)
+                .disabled(!model.isReady || model.previewItem == nil && model.extractableSelection.isEmpty)
 
                 Divider()
 
                 Button("打开保存文件夹") {
-                    if let item = model.focusedItem {
+                    if let item = (model.previewItem ?? model.focusedItem) {
                         model.openOutput(for: item)
                     }
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
-                .disabled(!model.isReady || model.focusedItem.map { model.history.entry(for: $0.id) != nil } != true)
+                .disabled(!model.isReady || (model.previewItem ?? model.focusedItem).map { model.history.entry(for: $0.id) != nil } != true)
 
                 Button("在 Finder 中显示") {
-                    if let item = model.focusedItem {
+                    if let item = (model.previewItem ?? model.focusedItem) {
                         model.revealInFinder(item.pkgURL ?? item.folderURL)
                     }
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(!model.isReady || model.focusedItem == nil)
+                .disabled(!model.isReady || model.previewItem == nil && model.focusedItem == nil)
             }
 
             CommandGroup(after: .help) {
@@ -113,7 +108,7 @@ struct PKDApp: App {
                     Button("全选壁纸") {
                         if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
                             editor.selectAll(nil)
-                        } else if !ReferenceLibraryView.selectAll(in: NSApp.keyWindow) {
+                        } else if model.previewItem == nil && NSApp.keyWindow === model.libraryWindow {
                             model.selectAllInCurrentContext()
                         }
                     }
@@ -140,14 +135,20 @@ struct PKDApp: App {
                     .disabled(!model.isReady || !model.queue.jobs.contains(where: { $0.state.canCancel }))
             }
 
+            CommandGroup(after: .pasteboard) {
+                Button("搜索壁纸") { model.searchFocusRequest &+= 1 }
+                    .keyboardShortcut("f", modifiers: .command)
+                    .disabled(!model.isReady || !model.nav.isLibrary || model.previewItem != nil)
+            }
+
             CommandMenu("视图") {
-                Button("全部壁纸") { model.nav = .library(.all) }
+                Button("全部壁纸") { model.navigateLibrary(.all) }
                     .keyboardShortcut("1", modifiers: .command)
                     .disabled(!model.isReady)
-                Button("收藏") { model.nav = .library(.favorites) }
+                Button("收藏") { model.navigateLibrary(.favorites) }
                     .keyboardShortcut("2", modifiers: .command)
                     .disabled(!model.isReady)
-                Button("最近使用") { model.nav = .library(.recent) }
+                Button("最近使用") { model.navigateLibrary(.recent) }
                     .keyboardShortcut("3", modifiers: .command)
                     .disabled(!model.isReady)
 
@@ -166,7 +167,7 @@ struct PKDApp: App {
                     model.toggleInspector()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
-                .disabled(!model.isReady || (model.compactDetailMode && model.focusedItem == nil && !model.isDetailSheetPresented))
+                .disabled(!model.isReady || !model.nav.isLibrary || model.previewItem != nil || (model.compactDetailMode && model.focusedItem == nil && !model.isDetailSheetPresented))
 
                 if DevelopmentEnvironment.isDevelopment {
                     Button("清空日志") { model.logController.clear() }
@@ -185,25 +186,16 @@ struct PKDApp: App {
         }
 
         Settings {
-            ReferencePane(surface: .settings) { SettingsView() }
+            SettingsView()
                 .environmentObject(model)
                 .environmentObject(appearance)
                 .environmentObject(accessibility)
-                .foregroundStyle(PKD.Palette.ink)
                 .tint(appearance.accentColor)
-                .navigationTitle("")
-                .background { PKDWindowChrome(compactToolbar: true, hidesTitle: true) }
         }
-        .windowStyle(.hiddenTitleBar)
     }
 
     private var mainWindowTitle: String {
-        if usesReferenceChrome { return "" }
         return DevelopmentEnvironment.isDevelopment ? "PKD 开发预览" : "PKD 解包器"
-    }
-
-    private var usesReferenceChrome: Bool {
-        ReferenceLibraryView.entryURL(appearance: appearance, accessibility: accessibility) != nil
     }
 }
 

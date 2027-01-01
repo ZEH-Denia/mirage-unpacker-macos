@@ -3,7 +3,7 @@ import ImageIO
 import SwiftUI
 import PKDKit
 
-/// Full-resolution inspection never uses a downsampled image or a WebKit data URI.
+/// Full-resolution inspection always uses the original image pixels.
 struct GalleryPixelImage: Sendable {
     let image: CGImage
     let orientation: CGImagePropertyOrientation

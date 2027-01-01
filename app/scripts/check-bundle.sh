@@ -20,7 +20,7 @@ codesign --verify --deep --strict "$APP"
 bash "$ROOT/scripts/check-release-paths.sh" "$APP/Contents/MacOS/PKD"
 fingerprint() {
   printf '%s\n' "$VERSION" "$BUILD" "$ARCH" "$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || echo archive)"
-  (cd "$APP/Contents" && shasum -a 256 Info.plist MacOS/{PKD,repkg} _CodeSignature/CodeResources Resources/ReferencePreview/{main.js,styles.css})
+  (cd "$APP/Contents" && shasum -a 256 Info.plist MacOS/{PKD,repkg} _CodeSignature/CodeResources)
 }
 if [[ "$MODE" == record ]]; then
   fingerprint > "$RECEIPT.new"

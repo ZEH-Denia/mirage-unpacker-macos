@@ -13,8 +13,6 @@ struct InspectorPanel: View {
                 DetailInspector()
             }
         }
-        .pkdWorkspacePanel()
-        .padding(PKD.Space.xxs)
     }
 
     private var developmentPanel: some View {
@@ -34,7 +32,7 @@ struct InspectorPanel: View {
     private var header: some View {
         HStack(spacing: PKD.Space.xs) {
             PKDChoicePicker(title: "面板", selection: $model.inspectorTab,
-                            options: [.detail, .logs], label: { $0 == .detail ? "详情" : "日志" }, showsTitle: false)
+                            options: [.detail, .logs], label: { $0 == .detail ? "详情" : "日志" })
             .fixedSize()
 
             Spacer(minLength: PKD.Space.xs)

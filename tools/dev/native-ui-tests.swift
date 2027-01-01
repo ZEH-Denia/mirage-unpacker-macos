@@ -1,0 +1,266 @@
+import Foundation
+import AppKit
+import PKDKit
+import SwiftUI
+
+// Test production views, commands and the real unpacker without activating any windows.
+@main
+struct NativeUITests {
+    struct Assertion: Error { let detail: String }
+    @MainActor static func main() async {
+        do { try await test() }
+        catch { print("❌ \(error)"); exit(1) }
+    }
+
+    @MainActor static func test() async throws {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+        guard CommandLine.arguments.count == 3,
+              StorageScanner.canonicalPath(home) == StorageScanner.canonicalPath(URL(fileURLWithPath: CommandLine.arguments[1])),
+              fm.fileExists(atPath: home.appendingPathComponent(".pkd-test").path) else {
+            throw Assertion(detail: "requires isolated test home")
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let pkg = URL(fileURLWithPath: CommandLine.arguments[2])
+        let a = home.appendingPathComponent("A"), b = home.appendingPathComponent("B")
+        for root in [a,b] {
+            let folder = root.appendingPathComponent("123")
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try fm.copyItem(at: pkg, to: folder.appendingPathComponent("scene.pkg"))
+            try Data("{\"type\":\"scene\",\"title\":\"\(root.lastPathComponent)\"}".utf8)
+                .write(to: folder.appendingPathComponent("project.json"))
+        }
+        let suite = "app.native-ui." + UUID().uuidString
+        guard let defaults = UserDefaults(suiteName: suite) else { throw Assertion(detail: "isolated defaults") }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let app = AppModel(defaults: defaults)
+        guard app.firstRunStep == .fileAccess else { throw Assertion(detail: "fresh isolated defaults") }
+        app.agreeToFileAccess()
+        app.firstRunChoices.libraryRoot = a
+        defer { app.queue.terminateAllChildren(); app.history.flush() }
+        let appearance = AppearanceSettings(defaults: defaults)
+        let accessibility = AccessibilitySettings()
+        var checks = 0
+        func expect(_ value: Bool, _ detail: String) throws {
+            guard value else { throw Assertion(detail: detail) }
+            checks += 1
+        }
+        func wait(_ detail: String, _ predicate: () async throws -> Bool) async throws {
+            for _ in 0..<100 {
+                if try await predicate() { checks += 1; return }
+                try await Task.sleep(nanoseconds:70_000_000)
+            }
+            print("Queue status", app.queue.jobs.map { $0.state.label })
+            throw Assertion(detail: detail)
+        }
+        @MainActor func render<V: View>(_ view: V, width: CGFloat, height: CGFloat, name: String) async throws {
+            let host = NSHostingController(rootView: view.environmentObject(app)
+                .environmentObject(appearance).environmentObject(accessibility))
+            let size = NSSize(width: width, height: height)
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size),
+                                  styleMask: [.titled, .resizable, .closable, .fullSizeContentView],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.titleVisibility = .hidden
+            window.toolbarStyle = .unified
+            window.contentViewController = host
+            window.setContentSize(size)
+            defer { window.contentViewController = nil; window.close() }
+            try await Task.sleep(nanoseconds: 150_000_000)
+            host.view.layoutSubtreeIfNeeded()
+            try expect(!window.isVisible && !window.isKeyWindow &&
+                       host.view.bounds.width > 0 && host.view.bounds.height > 0, "offscreen layout \(name)")
+        }
+
+        try expect(SceneImageContent.exportChoices == [.complete, .both], "two export choices")
+        try expect(SceneImageContent.parts.exportChoice == .both, "migrate previous parts-only mode")
+        try await render(FirstRunGuide(model: app), width: 820, height: 620, name: "setup")
+        app.firstRunChoices.sceneImageContent = .both
+        app.completeFirstRun()
+        try expect(app.isReady && app.settings.sceneImageContent == .both, "onboarding")
+        try expect(!app.settings.openFinderWhenDone, "Finder opt-in only")
+        app.setExportChoice(.complete)
+        for pane in [SettingsView.Pane.general, .appearance, .advanced] {
+            try await render(SettingsView(initialTab: pane), width: 560, height: 448, name: pane.title)
+        }
+        appearance.showThumbnails = false
+        try expect(!AppearanceSettings(defaults: defaults).showThumbnails, "list saved")
+        appearance.showThumbnails = true
+        try expect(AppearanceSettings(defaults: defaults).showThumbnails, "grid saved")
+        appearance.motionMode = .reduced
+        try expect(appearance.reducesMotion(system: false), "reduced motion")
+        appearance.motionMode = .system
+        try expect(appearance.reducesMotion(system: true), "system motion always wins")
+        appearance.thumbnailSize = 480
+        try expect(appearance.thumbnailSize == 380, "largest preset")
+        appearance.density = .standard
+        let grid = WallpaperGridLayout(width: 900, target: appearance.thumbnailSize, compact: false, list: false)
+        try expect(grid.columnCount == 3 && grid.tileWidth > 280, "three columns")
+        try expect(grid.destination(from: 2, count: 5, key: .downArrow) == 4, "incomplete row")
+        try expect(grid.destination(from: 1, count: 5, key: .upArrow) == nil, "first row")
+        let small = WallpaperGridLayout(width: 590, target: 254, compact: false, list: false)
+        try expect(small.columnCount == 2, "narrow grid")
+        let list = WallpaperGridLayout(width: 900, target: 254, compact: false, list: true)
+        try expect(list.columnCount == 1 && list.destination(from: 0, count: 2, key: .downArrow) == 1, "list keys")
+        app.settings.libraryRoot = b
+        app.refresh()
+        try await wait("latest library") { !app.isScanning && app.items.map(\.title) == ["B"] }
+        app.updateLibraries([a])
+        try await wait("multiple sources") { !app.isScanning && app.items.count == 2 }
+        try await render(RootView(), width: 1120, height: 750, name: "workspace")
+        try await render(RootView(), width: 640, height: 520, name: "compact")
+        app.noteWindowWidth(640)
+        try expect(app.compactDetailMode && app.columnVisibility == .detailOnly, "narrow layout")
+        app.noteWindowWidth(790)
+        try expect(app.columnVisibility == .detailOnly, "prevent oscillation")
+        app.noteWindowWidth(1120)
+        try expect(!app.compactDetailMode && app.columnVisibility == .all, "restore sidebar")
+        app.libraryWindow = nil
+        app.openLibraryManagement()
+        try expect(app.studioPanel?.id == "libraries", "library panel")
+        app.studioPanel = nil
+        app.selectAllInCurrentContext()
+        try expect(app.selection.count == 2, "select all across sources")
+        app.searchText = "A"
+        try expect(app.extractableSelection.count == 1 && app.focusedItem?.title == "A", "visible only")
+        app.onlyXRay = true
+        try expect(app.extractableSelection.isEmpty && app.focusedItem == nil, "X-Ray excludes absent items")
+        app.clearLibraryFilters()
+        try expect(app.extractableSelection.count == 2, "hidden selection restored")
+        let first = app.filteredItems[0], last = app.filteredItems[1]
+        app.selectWallpaper(first.id, extend: false, range: false, fromGrid: true)
+        app.selectWallpaper(last.id, extend: false, range: true, fromGrid: true)
+        try expect(app.selection.count == 2, "shift-select range")
+        app.isMultiSelecting = true
+        app.moveGridFocus(from: last.id, to: first.id, extending: false)
+        try expect(app.selection.count == 2, "arrows preserve multi-selection")
+        app.isMultiSelecting = false
+        app.searchText = last.title
+        app.clearHiddenSelection()
+        try expect(app.selection == [last.id] && app.selectionAnchor == last.id, "remove hidden anchor")
+        app.clearLibraryFilters()
+        app.noteWindowWidth(640)
+        app.toggleInspector()
+        try expect(app.isDetailSheetPresented && !app.isInspectorPresented, "compact inspector")
+        app.noteWindowWidth(1120)
+        try expect(!app.isDetailSheetPresented && app.isInspectorPresented, "transfer compact inspector to sidebar")
+        app.setInspectorPresented(false)
+        app.toggleFavorite(first)
+        app.navigateLibrary(.favorites)
+        try expect(app.filteredItems.map(\.id) == [first.id], "favorites")
+        app.markVisited(first)
+        app.markVisited(last)
+        app.navigateLibrary(.recent)
+        let order = app.filteredItems.map(\.id)
+        app.openPreview(app.filteredItems.first)
+        try expect(app.previewItem?.id == order.first && app.queue.jobs.isEmpty, "preview only")
+        try expect(!app.canStepPreview(-1) && app.canStepPreview(1), "preview bounds")
+        app.stepPreview(1)
+        try expect(app.previewItem?.id == order.last && !app.canStepPreview(1), "stable forward navigation")
+        app.settings.confirmBeforeStart = true
+        app.requestExtraction()
+        try expect(app.pendingConfirm?.items.map(\.id) == [order[1]], "preview targets current image only")
+        app.pendingConfirm = nil
+        app.stepPreview(-1)
+        try expect(app.previewItem?.id == order.first, "stable back navigation")
+        app.closePreview()
+        app.showLibrary(a.path)
+        try expect(app.filteredItems.map(\.title) == ["A"] && app.workspaceTitle == "A", "source scope")
+        app.selectAllInCurrentContext()
+        try expect(app.selection.count == 1, "scope limits selection")
+        app.openPreview(app.focusedItem)
+        try expect(app.previewItem?.title == "A" && app.pendingConfirm == nil && app.queue.jobs.isEmpty, "preview without export")
+        try await render(RootView(), width: 920, height: 600, name: "preview")
+        app.closePreview()
+        try expect(app.focusedItem?.title == "A" && app.previewItem == nil, "return to selection")
+        app.studioPanel = .rules
+        var rules = ExportPreferences()
+        rules.rules.largestOnly = true
+        rules.rules.only4K = true
+        rules.rules.deduplicate = true
+        rules.rules.excludeAuxiliary = true
+        rules.quality = .original
+        rules.cleanStaticLayers = false
+        app.applyExportPreferences(rules)
+        try await wait("quality preserved, old filters ignored") {
+            app.queue.batchRules == BatchRules() && app.queue.sceneQuality == .original && !app.queue.cleanStaticLayers
+        }
+        app.settings.confirmBeforeStart = true
+        app.requestExtraction()
+        guard app.pendingConfirm?.sceneImageContent == .complete else { throw Assertion(detail:"wrong confirmation") }
+        app.setExportChoice(.both)
+        guard app.settings.sceneImageContent == .complete else { throw Assertion(detail:"changed during confirmation") }
+        app.pendingConfirm = nil
+        app.settings.confirmBeforeStart = false
+        app.queue.pause()
+        app.requestExtraction()
+        try expect(app.queue.jobs.first?.sceneImageContent == .complete, "first mode enqueued")
+        app.requestExtraction()
+        try expect(app.queue.jobs.count == 1 && app.extractableSelection.isEmpty, "repeated request ignored")
+        app.alertMessage = nil
+        app.setExportChoice(.both)
+        try expect(app.settings.sceneImageContent == .both &&
+            SettingsStore(defaults: defaults).sceneImageContent == .both, "choice saved")
+        app.setExportChoice(.parts)
+        try expect(app.settings.sceneImageContent == .both, "legacy UI mode rejected")
+        app.requestExtraction()
+        try expect(app.queue.jobs.count == 2 && app.queue.jobs.last?.sceneImageContent == .both, "second mode enqueued")
+        app.nav = .queue
+        try expect(app.queue.activeCount == 0 && app.queue.isPaused, "queue paused")
+        app.queue.resume()
+        try await wait("one image and all parts plus composite") {
+            app.queue.activeCount == 0 && app.queue.jobs.first?.exportedImages?.files.count == 1 &&
+            app.queue.jobs.last?.exportedImages?.files.count == 2 &&
+            app.queue.jobs.allSatisfy { $0.exportedImages?.sceneFilename != nil }
+        }
+        let previewSource = app.queue.jobs[0].item
+        let openPackage = try await PackagePreview.open(item: previewSource, engineURL: app.queue.engineURL,
+            cleanStaticLayers: app.batch.cleanStaticLayers, quality: app.batch.quality, temporaryBase: home)
+        guard let asset = openPackage.images.first(where: { $0.role == "场景整图" }),
+              let queued = app.queue.jobs[0].resultDirectory else { throw Assertion(detail:"two saved routes") }
+        let saved = try await openPackage.save(ids: [asset.id], to: home)
+        let regular = try ExportedImage.scan(directory:queued)
+        let manuallySaved = try ExportedImage.scan(directory:saved)
+        guard regular.count == 1, manuallySaved.count == 1, regular[0].width == 100, regular[0].height == 80,
+              try Data(contentsOf:regular[0].url) == Data(contentsOf:manuallySaved[0].url) else {
+            throw Assertion(detail:"same size and identical bytes on original quality")
+        }
+        checks += 1
+        try await wait("frozen static cleanup") { app.queue.jobs.first?.cleanStaticLayers == false }
+        try await wait("static success is not retryable") { app.queue.jobs.allSatisfy { $0.state == .succeeded && !$0.canRetry } }
+        let zoom = NativeImageZoom()
+        await zoom.load(regular[0].url, in: queued)
+        try expect(zoom.pixels != nil && zoom.renderedURL == regular[0].url, "native image decoding")
+        zoom.resize(CGSize(width: 400, height: 320), displayScale: 2)
+        zoom.actualSize()
+        try expect(zoom.pixelScale == 1 && zoom.displayedSize == CGSize(width: 50, height: 40), "Retina pixel mapping")
+        zoom.adjust(2)
+        try expect(zoom.pixelScale == 2, "zoom in")
+        zoom.fit()
+        try expect(zoom.pixelScale == nil, "fit")
+        zoom.reset()
+        try expect(zoom.pixels == nil && zoom.renderedURL == nil, "release decoded image")
+        app.nav = .library(.all)
+        app.showLibrary()
+        app.exportFilter = .exported
+        try await wait("exported status") { app.filteredItems.count == 1 && app.filteredItems[0].title == "A" }
+        app.exportFilter = .pending
+        try await wait("pending status") { app.filteredItems.count == 1 && app.filteredItems[0].title == "B" }
+        app.clearLibraryFilters()
+        var reveals = [[URL]]()
+        app.revealBatch = { urls in reveals.append(urls) }
+        app.settings.openFinderWhenDone = true
+        app.performExtraction(app.items)
+        try await wait("one callback per user batch") { app.queue.activeCount == 0 && reveals.count == 1 && reveals.first?.count == 2 }
+        try expect(app.exportFeedback == "已导出 2 张壁纸", "completed batch feedback")
+        app.settings.openFinderWhenDone = false
+        app.onlyXRay = true
+        app.importWallpapers([pkg])
+        try await wait("import clears incompatible filters") { !app.isImporting && !app.onlyXRay && app.focusedItem?.id.hasPrefix("local-") == true }
+        app.navigateLibrary(.local)
+        try expect(app.filteredItems.count == 1 && app.importedCount == 1, "local sidebar")
+        if let item = app.filteredItems.first { app.removeImported(item) }
+        try expect(app.nav == .library(.all) && app.importedCount == 0, "last temporary package removed")
+        print("✅ Native macOS windows and app workflows (\(checks) checks)")
+    }
+}

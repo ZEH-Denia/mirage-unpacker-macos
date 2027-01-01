@@ -172,13 +172,14 @@ private struct AppearancePane: View {
                 .pickerStyle(.segmented)
             }
             Section("界面") {
-                if appearance.hasCustomStyle {
-                    LabeledContent("沿用旧版自定义外观") {
-                        Button("跟随系统") { appearance.useSystemStyle() }
-                    }
-                } else {
-                    LabeledContent("外观与动效", value: "跟随系统")
+                Picker("主题", selection: $appearance.theme) {
+                    ForEach(AppearanceSettings.Theme.allCases) { theme in Text(theme.label).tag(theme) }
                 }
+                .pickerStyle(.segmented)
+                Toggle("玻璃效果", isOn: $appearance.glassEnabled)
+                    .help("调整应用内的操作按钮和浮层，系统工具栏与边栏仍由 macOS 管理。")
+                Toggle("减弱动效", isOn: $appearance.reduceMotion)
+                    .help("关闭后跟随系统的减弱动态效果设置。")
                 Button("恢复默认外观") { appearance.reset() }
             }
         }
