@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react"
 import { GlassButton } from "./.reference/src/components/liquid-glass/glass-button"
-import { GlassTabs } from "./.reference/src/components/liquid-glass/glass-tabs"
 import { GlassDropdownMenu, GlassDropdownMenuContent, GlassDropdownMenuItem, GlassDropdownMenuTrigger } from "./.reference/src/components/liquid-glass/glass-dropdown-menu"
 import { GlassDialog, GlassDialogClose, GlassDialogContent, GlassDialogDescription, GlassDialogFooter, GlassDialogTitle } from "./.reference/src/components/liquid-glass/glass-dialog"
 
@@ -38,8 +37,12 @@ function JobEntry({ job, send }) {
       <span className="operation-status" data-state={job.state}>{job.status}</span>
     </div>
     {job.isRunning && <progress className="operation-progress" max="1" value={job.fraction} aria-label={job.phase || "任务进度"}/>}
-    {job.details.length > 0 && <p className="operation-detail">{job.details.join(" · ")}</p>}
+    {job.result && <p className="operation-detail">{job.result}</p>}
     {job.note && <p className="operation-detail">{job.note}</p>}
+    {job.details.length > 0 && <details className="operation-technical">
+      <summary>查看详情</summary>
+      {job.details.map((line, index) => <p className="operation-detail" key={index}>{line}</p>)}
+    </details>}
     <div className="operation-job-footer">
       <div className="operation-actions">
         {job.canCancel && operationButton("取消", action("operationQueueCancel"), job.state === "cancelling")}
@@ -48,13 +51,14 @@ function JobEntry({ job, send }) {
         {job.hasResults && operationButton("在 Finder 中显示", action("operationQueueReveal"))}
         {job.exportTitle && operationButton(job.exportTitle, action("operationQueueExport"))}
       </div>
-      <span className="operation-detail">{job.duration}</span>
+      {job.duration && <span className="operation-detail">{job.duration}</span>}
     </div>
   </li>
 }
 
 function QueueWorkspace({ queue, send }) {
   const [filter, setFilter] = useState("all")
+  useEffect(() => { if (!queue.jobs.length) setFilter("all") }, [queue.jobs.length])
   const jobs = queue.jobs.filter(job => {
     if (filter === "active") return !job.isTerminal
     if (filter === "attention") return job.state === "failed" || job.state === "partial"
@@ -64,23 +68,22 @@ function QueueWorkspace({ queue, send }) {
 
   return <section className="operation-workspace">
     <OperationsHeader title="队列" summary={queue.summary}>
-      {(queue.jobs.length > 0 || queue.isPaused) && <>
-        {operationButton(queue.isPaused ? "继续" : "暂停队列", () => send("operationQueuePause"))}
-        {operationButton("重试失败项", () => send("operationQueueRetryFailed"), !queue.canRetryFailed)}
-        {operationButton("清除已结束", () => send("operationQueueClearFinished"), !queue.canRemoveFinished)}
-      </>}
+      {(queue.isPaused || queue.canPause) && operationButton(queue.isPaused ? "继续" : "暂停队列", () => send("operationQueuePause"))}
+      {queue.canRetryFailed && operationButton("重试失败项", () => send("operationQueueRetryFailed"))}
+      {queue.canRemoveFinished && operationButton("清除已结束", () => send("operationQueueClearFinished"))}
     </OperationsHeader>
-    {queue.isPaused && <p className="operation-detail" role="status">已暂停新任务，正在执行的任务会继续完成。</p>}
+    {queue.isPaused && <p className="operation-detail" role="status">队列已暂停。点击「继续」启动等候中的任务。</p>}
     {queue.recoveryError && <p className="operation-detail" role="alert">{queue.recoveryError}</p>}
     {queue.recoveryCount > 0 && <div className="operation-toolbar recovery-actions">
       <span>有 {queue.recoveryCount} 个中断任务，可从未完成的任务开始。</span>
       {operationButton("恢复", () => send("operationQueueRestore"))}
       {operationButton("放弃恢复", () => send("operationQueueDiscard"))}
     </div>}
-    {queue.jobs.length > 0 && <div className="operation-toolbar">
-      <GlassTabs size="sm" aria-label="任务范围" options={queueFilters} value={filter} onValueChange={setFilter}/>
+    {queue.jobs.length > 0 && <div className="operation-toolbar queue-filters" role="group" aria-label="任务范围">
+      {queueFilters.map(({ value, label }) => <button type="button" key={value}
+        aria-pressed={filter === value} onClick={() => setFilter(value)}>{label}</button>)}
     </div>}
-    {!queue.jobs.length ? <EmptyOperations title="队列为空" detail="在素材库中选中壁纸，然后按 ⌘↩ 或点击导出按钮。"/>
+    {queue.jobs.length === 0 && queue.recoveryCount > 0 ? null : !queue.jobs.length ? <EmptyOperations title="队列为空" detail="在素材库中选中壁纸，然后按 ⌘↩ 或点击导出按钮。"/>
       : !jobs.length ? <EmptyOperations title="没有符合条件的任务" detail="切换任务范围可以查看其他任务。"/>
       : <div className="operation-list-scroll"><ul className="operation-list">
         {jobs.map(job => <JobEntry key={job.id} job={job} send={send}/>)}
@@ -110,7 +113,7 @@ function StorageEntry({ item, send }) {
         </label>
         : <div className="operation-storage-label"><span className="operation-selection-spacer"/>{metadata}</div>}
       {item.canReviewLegacy && <button type="button" className="operation-inline-action"
-        onClick={() => send("operationStorageReviewLegacy", { id: item.id })}>查看并清理旧产物…</button>}
+        onClick={() => send("operationStorageReviewLegacy", { id: item.id })}>检查旧产物…</button>}
     </div>
     <span className="operation-size">{item.size}</span>
     <GlassDropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
@@ -120,7 +123,7 @@ function StorageEntry({ item, send }) {
         {item.canClean && <GlassDropdownMenuItem destructive
           onSelect={() => send("operationStorageReviewItem", { id: item.id })}>移到废纸篓…</GlassDropdownMenuItem>}
         {item.canReviewLegacy && <GlassDropdownMenuItem
-          onSelect={() => send("operationStorageReviewLegacy", { id: item.id })}>查看并清理旧产物…</GlassDropdownMenuItem>}
+          onSelect={() => send("operationStorageReviewLegacy", { id: item.id })}>检查旧产物…</GlassDropdownMenuItem>}
       </GlassDropdownMenuContent>
     </GlassDropdownMenu>
   </li>
@@ -182,7 +185,7 @@ function StorageWorkspace({ storage, send }) {
     {storage.warnings.length > 0 && <aside className="operation-warnings" aria-label="清理限制">
       <strong>部分文件夹无法安全清理</strong>
       <ul>{storage.warnings.map((warning, index) => <li key={`${index}:${warning}`}>{warning}</li>)}</ul>
-      <p>标记为「可逐项检查」的旧产物可以单独确认。</p>
+      <p>旧记录需要逐项确认，无法确认归属的文件夹只供查看。</p>
     </aside>}
     {!storage.sections.length ? <EmptyOperations
       title={storage.isScanning ? "正在统计…" : "没有可清理的内容"}

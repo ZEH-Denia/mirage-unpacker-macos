@@ -18,7 +18,7 @@ public enum OutputOwnershipLevel: String, Codable, Sendable, CaseIterable {
     public var label: String {
         switch self {
         case .owned: return "本应用产物"
-        case .legacy: return "旧记录（只读）"
+        case .legacy: return "旧记录"
         case .temporary: return "残留临时目录"
         case .unknown: return "未知（只读）"
         }

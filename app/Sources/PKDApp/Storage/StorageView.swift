@@ -97,7 +97,7 @@ struct StorageView: View {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             }
             .font(.callout)
-            Text("可以查看只读条目。标记为「可逐项检查」的旧产物仍可单独确认。")
+            Text("旧记录需要逐项确认，无法确认归属的文件夹只供查看。")
                 .font(.caption)
                 .foregroundStyle(PKD.Palette.secondary)
         }
@@ -114,7 +114,7 @@ struct StorageView: View {
                                                     selection: model.storageSelection)
         let legacyCount = model.storageLegacyReviewItems.count
         if legacyCount > 0 {
-            line += " · 旧产物可逐项检查 \(legacyCount) 项"
+            line += " · 旧记录需单独确认 \(legacyCount) 项"
         }
         return line
     }
@@ -178,7 +178,7 @@ struct StorageView: View {
                             }
                         }
                         if item.canReviewLegacy {
-                            Button("查看并清理旧产物…") {
+                            Button("检查旧产物…") {
                                 model.requestLegacyCleanup(item.id)
                             }
                         }
@@ -218,32 +218,24 @@ struct StorageView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     ownershipBadge(item)
-                    if item.canReviewLegacy {
-                        Text("可逐项检查")
-                            .font(.caption2)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(PKD.Palette.controlFill, in: Capsule())
-                            .foregroundStyle(PKD.Palette.accent)
-                    }
                 }
 
                 Text("\(item.fileCount) 个文件"
                      + (item.modified.map { " · " + Self.dateFormatter.string(from: $0) } ?? "")
-                     + (item.isTrashable ? "" : " · 只读"))
+                     + (item.canReviewLegacy ? " · 需单独确认" : ""))
                     .font(.caption)
                     .foregroundStyle(PKD.Palette.secondary)
 
-                if item.note != nil, !item.isTrashable {
-                    Text(item.canReviewLegacy ? "请确认文件夹内容后再清理。" : "该文件夹无法通过 PKD 清理。")
-                        .font(.caption2)
+                if !item.isTrashable && !item.canReviewLegacy {
+                    Text("仅供查看，无法通过 PKD 清理。")
+                        .font(.callout)
                         .foregroundStyle(PKD.Palette.secondary)
                         .lineLimit(2)
                 }
 
                 // 行上可见入口：旧产物不靠右键也能被发现（不参与全选/批量）。
                 if item.canReviewLegacy {
-                    Button("查看并清理旧产物…") {
+                    Button("检查旧产物…") {
                         model.requestLegacyCleanup(item.id)
                     }
                     .buttonStyle(.link)
@@ -270,7 +262,7 @@ struct StorageView: View {
                 .frame(width: 6, height: 6)
                 .accessibilityHidden(true)
             Text(item.ownership.label)
-                .font(.caption2)
+                .font(.callout)
                 .foregroundStyle(PKD.Palette.secondary)
         }
         .padding(.horizontal, 6)

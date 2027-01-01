@@ -1010,9 +1010,9 @@ enum StorageSafetyTests {
                 check(view.contains("role: .destructive"), "仅破坏性按钮执行清理")
                 check(view.contains("disabled(plan.items.isEmpty)"), "空计划禁用破坏性按钮")
                 check(!view.contains("storageConfirmCount"), "旧确认逻辑已移除")
-                check(view.contains("查看并清理旧产物"), "旧产物行内入口文案存在")
+                check(view.contains("检查旧产物…"), "旧产物行内入口文案存在")
                 check(view.contains("requestLegacyCleanup"), "旧产物行内入口已接线")
-                check(view.contains("旧产物可逐项检查"), "摘要提示旧产物可逐项检查")
+                check(view.contains("需单独确认"), "旧产物只能逐项确认，不能把可检查的旧产物标为只读")
             }
             if let model = readSource(repoRoot.appendingPathComponent("app/Sources/PKDApp/AppModel.swift")) {
                 check(model.contains("exportEligibility("), "入队时计算可信快照")

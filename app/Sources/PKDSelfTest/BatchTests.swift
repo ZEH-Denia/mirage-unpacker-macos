@@ -81,6 +81,8 @@ func runBatchTests() async throws {
     let size = Int64(try pkg.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
     let engine = repo.appendingPathComponent("tools/bin/repkg")
     let settings = SettingsStore(defaults: defaults)
+    settings.outputRoot = base.appendingPathComponent("extracted")
+    try fm.createDirectory(at: settings.outputRoot, withIntermediateDirectories: true)
     let items = ["one", "two"].map {
         WallpaperItem(id: $0, folderURL: base, title: $0, type: "scene", previewURL: nil, pkgURL: pkg,
                       contentRating: "", tags: [], pkgSize: size, issue: nil)
@@ -99,6 +101,34 @@ func runBatchTests() async throws {
         q.cancelAll()
         throw BatchTestFailure("队列超时")
     }
+    // An enqueue is a user action, not a deduplication group. Observe completion
+    // after per-item callbacks, even if the last item is cancelled before launch.
+    let lifecycle = JobQueue(engineURL: nil, log: LogSink(logDirectory: base.appendingPathComponent("lifecycle")), temporaryBase: base)
+    var settlements: [UUID] = []
+    var finishes: [UUID] = []
+    lifecycle.onFinished = { finishes.append($0.batchID) }
+    lifecycle.onBatchFinished = { settlements.append($0) }
+    lifecycle.pause()
+    let cancelled = lifecycle.enqueue(items: items, settings: settings)
+    let other = lifecycle.enqueue(items: [items[0]], settings: settings)[0]
+    let firstBatch = cancelled[0].batchID
+    try expect(cancelled.allSatisfy { $0.batchID == firstBatch } && firstBatch != other.batchID, "批次不可混淆")
+    lifecycle.cancel(cancelled[0].id)
+    try expect(settlements.isEmpty, "首个取消不能提前通知")
+    lifecycle.cancel(cancelled[1].id)
+    lifecycle.cancelAll()
+    try expect(settlements == [firstBatch, other.batchID] && finishes.isEmpty, "取消和取消全部每批只结算一次")
+    lifecycle.resume()
+    let errors = lifecycle.enqueue(items: items, settings: settings)
+    try await waitIdle(lifecycle)
+    let failedBatch = errors[0].batchID
+    try expect(settlements.last == failedBatch && finishes == [failedBatch, failedBatch] && lifecycle.retryableFailedCount == 2, "整批失败也要结算")
+    lifecycle.engineURL = engine
+    lifecycle.retryAllFailed()
+    let retryBatch = errors[0].batchID
+    try await waitIdle(lifecycle)
+    try expect(retryBatch != failedBatch && errors.allSatisfy { $0.batchID == retryBatch && !$0.canRetry } &&
+               settlements == [firstBatch, other.batchID, failedBatch, retryBatch], "批量重试使用一个新批次")
     let first = queue()
     first.pause()
     first.batchRules = BatchRules(deduplicate: true)
@@ -115,10 +145,13 @@ func runBatchTests() async throws {
     try expect(jobs[0].exportedImages?.files.count == 2 && jobs[1].state == .queued, "暂停后保留下一项")
     let restarted = queue()
     try expect(restarted.jobs.isEmpty && restarted.recoveryCount == 1, "启动时等待用户确认，已完成项不重放")
+    var recoveredBatches: [UUID] = []
+    restarted.onBatchFinished = { recoveredBatches.append($0) }
     restarted.restoreInterrupted()
     try await waitIdle(restarted)
     restarted.flushRecovery()
     guard let recovered = restarted.jobs.first else { throw BatchTestFailure(restarted.recoveryError ?? "未恢复任务") }
+    try expect(recoveredBatches == [recovered.batchID], "恢复后每批只结算一次")
     try expect(recovered.item.id == "two" && recovered.sceneQuality == .quick && recovered.batchRules.deduplicate,
                "还原入队时的规则和画质")
     try expect(recovered.state == .succeeded && recovered.exportedImages?.duplicateCount == 2,

@@ -350,7 +350,7 @@ func runRenderFixtureTest(directory: URL) async {
             if job.state.isTerminal { break }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        if case .partial = job.state { check(true, "静态预览应提示实验限制") }
+        if job.state == .succeeded, !job.canRetry, job.sceneReport != nil { check(true, "静态图已完成，不应误报部分成功或开放重试") }
         else { check(false, "错误队列状态：\(job.state.label)") }
         check(job.exportedImages?.files.contains("Placeholder.png") == true, "队列应按壁纸标题导出组合画面")
         check(job.exportedImages.map { Set(["正常.png", "X-Ray.png"]).isSubset(of: $0.files) } == true,
@@ -954,7 +954,11 @@ func runPuppetQueueTest(pkg: URL, expectPreview: Bool, expectedWidth: Int = 3232
         if job.state.isTerminal { break }
         try? await Task.sleep(nanoseconds: 100_000_000)
     }
-    if case .partial = job.state { check(true, "实验预览应标为部分完成") } else { check(false, "任务状态：\(job.state.label)") }
+    if expectPreview {
+        check(job.state == .succeeded && !job.canRetry, "合成后的状态错误：\(job.state.label)")
+    } else if case .partial = job.state {
+        check(job.missingScene, "缺少整图的任务应明确标识")
+    } else { check(false, "未能合成应标为部分完成：\(job.state.label)") }
     if CommandLine.arguments.contains("--expect-no-texture-errors") {
         check(!job.warnings.contains { $0.contains("纹理写入失败") || $0.contains("纹理读取失败") }, "纹理转换不应失败")
     }
@@ -962,7 +966,7 @@ func runPuppetQueueTest(pkg: URL, expectPreview: Bool, expectedWidth: Int = 3232
     let image = CGImageSourceCreateWithURL(url as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
     if expectPreview {
         check(image?.width == expectedWidth && image?.height == expectedHeight, "应导出 \(expectedWidth)×\(expectedHeight) 的场景预览")
-        check(job.warnings.contains { $0.contains("实验性静态姿态") && $0.contains("已组合") }, "应提示静态预览范围与实际组合图层数")
+        check(job.sceneReport?.summary.contains("已组合") == true && !job.warnings.contains(where: { $0.contains("实验性静态姿态") }), "静态限制只出现在合成说明，不应制造失败警告")
         let exported = job.exportedImages?.files ?? []
         check(exported.contains("测试.png")
               && exported.contains(where: { $0 != "测试.png" }),

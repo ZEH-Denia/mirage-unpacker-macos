@@ -114,7 +114,8 @@ func runTwoModeTests() async throws {
         let both = try await run(item, .both)
         guard case .partial = both.state, let result = both.exportedImages else { throw ModeFailure("缺整图应保留散件并标注部分完成") }
         try require(result.sceneFilename == nil && result.files.count == (item.id == "loose" ? 2 : 1), "回退时应保留全部散件")
-        try require(both.warnings.contains { $0.contains("未生成整图") }, "明确提示缺少整图")
+        try require(both.warnings.contains { $0.contains("未生成整图") } && !one.canRetry && !both.canRetry,
+                    "明确提示缺少整图，不对缺少布局的场景建议无效重试")
     }
     print("✅ 两种导出模式通过（\(checks) 项断言）")
 }

@@ -85,6 +85,9 @@ final class ProgressBox: @unchecked Sendable {
 @MainActor
 public final class ExtractJob: ObservableObject, Identifiable {
     public let id = UUID()
+    /// 一次用户提交的标识，区别于用于内容去重的可选分组。
+    public internal(set) var batchID = UUID()
+    public internal(set) var missingScene = false
     public let item: WallpaperItem
     public internal(set) var request: ExtractRequest
     /// 任务入队时用户选定的根目录。不能用后来修改的设置校验本次结果。
@@ -137,6 +140,25 @@ public final class ExtractJob: ObservableObject, Identifiable {
         guard imageExportDestination != nil else { return outputDirectory }
         guard let exportedImages, !exportedImages.isEmpty else { return nil }
         return exportedImages.directory
+    }
+
+    /// 有助于补救的重试才向用户展示。确定不支持的包没有必要再执行一次。
+    public var canRetry: Bool {
+        guard state.canRetry else { return false }
+        if case .failed(let failure) = report?.verdict {
+            switch failure {
+            case .invalidArguments, .unrecognizedInput, .unsafePackageEntryPath, .emptyOutput: return false
+            default: return true
+            }
+        }
+        if let output = exportedImages {
+            let sourceIssues = Set(xray.warnings + xray.missingTextureWarnings)
+            if output.failures.contains(where: { !sourceIssues.contains($0) }) { return true }
+            if missingScene || (output.isEmpty && output.failures.isEmpty) { return false }
+            if case .partial = state, report?.missingEntries.isEmpty != false,
+               (!sourceIssues.isEmpty || report?.verdict == .partialSuccess) { return false }
+        }
+        return true
     }
 
     public var durationText: String {

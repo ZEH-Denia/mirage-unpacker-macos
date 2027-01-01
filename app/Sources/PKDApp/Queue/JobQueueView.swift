@@ -39,7 +39,7 @@ struct JobQueueView: View {
                 }.padding()
             }
             if model.queue.isPaused {
-                Text("已暂停新任务，正在执行的任务会继续完成。").font(.caption).padding(.horizontal)
+                Text("队列已暂停。点击「继续」启动等候中的任务。").font(.callout).padding(.horizontal)
             }
             if !model.queue.jobs.isEmpty || model.queue.isPaused {
                 ViewThatFits(in: .horizontal) {
@@ -58,11 +58,13 @@ struct JobQueueView: View {
                 .padding(.bottom, PKD.Space.s)
             }
 
-            if model.queue.jobs.isEmpty {
+            if model.queue.jobs.isEmpty && model.queue.recoveryCount > 0 {
+                Spacer()
+            } else if model.queue.jobs.isEmpty {
                 ContentUnavailableView {
                     Label("队列为空", systemImage: "tray")
                 } description: {
-                    Text("在主区选中壁纸，然后按 ⌘↩ 或点工具栏的解包按钮")
+                    Text("在素材库选中壁纸，点击「导出」或按 ⌘↩。")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if visibleJobs.isEmpty {
@@ -93,13 +95,19 @@ struct JobQueueView: View {
 
     private var queueActions: some View {
         Group {
-            Button(model.queue.isPaused ? "继续" : "暂停队列") {
-                if model.queue.isPaused { model.queue.resume() } else { model.queue.pause() }
+            if model.queue.isPaused || model.queue.canPause {
+                Button(model.queue.isPaused ? "继续" : "暂停队列") {
+                    if model.queue.isPaused { model.queue.resume() } else { model.queue.pause() }
+                }
+                .help("暂停等候中的任务，当前任务继续完成")
             }
-            Button("重试失败项") { model.queue.retryAllFailed() }
-                .disabled(model.queue.failedCount == 0)
-            Button("清除已结束") { model.queue.removeFinished() }
-                .disabled(!model.queue.jobs.contains { $0.state.isTerminal })
+            if model.queue.retryableFailedCount > 0 {
+                Button("重试失败项") { model.queue.retryAllFailed() }
+            }
+            if model.queue.jobs.contains(where: { $0.state.isTerminal }) {
+                Button("清除已结束") { model.queue.removeFinished() }
+                    .help("仅移除队列记录，保留已导出的文件")
+            }
         }
         .pkdPillButton()
     }
@@ -126,86 +134,70 @@ struct JobRow: View {
                     .font(.body.weight(.medium))
                     .lineLimit(1)
                 Text(job.item.sizeText)
-                    .font(.caption)
+                    .font(.callout)
                     .foregroundStyle(PKD.Palette.secondary)
 
                 Spacer()
 
-                Text(statusLabel)
-                    .font(.caption)
+                Text(job.queueStatus)
+                    .fixedSize()
+                    .font(.callout.weight(.medium))
                     .foregroundStyle(PKD.Palette.ink)
             }
 
             if job.state.isRunning {
                 progressRow
-            } else if let report = job.report {
-                summaryRow(report)
+            } else if let summary = job.resultSummary {
+                Text(summary).font(.callout).foregroundStyle(PKD.Palette.secondary)
             }
-
-            if let resultNote {
-                Text(resultNote)
-                    .font(.caption)
-                    .foregroundStyle(PKD.Palette.secondary)
-                    .lineLimit(2)
+            if let note = job.queueNote {
+                Text(note).font(.callout).foregroundStyle(PKD.Palette.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-
             if !job.exportDetails.isEmpty {
-                Text(job.exportDetails.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            if !job.xray.isEmpty {
-                StatusTag(
-                    symbol: "eye",
-                    text: "已分离 X-Ray 图片",
-                    tint: .secondary
-                )
-                .lineLimit(1)
-                .truncationMode(.middle)
-            }
-
-            if let export = job.exportedImages, !export.isEmpty {
-                StatusTag(
-                    symbol: "photo.stack",
-                    text: "新增 \(export.files.count) 张 · 跳过 \(export.skippedFiles.count) 张",
-                    tint: .secondary
-                )
-                .lineLimit(1)
-                .truncationMode(.middle)
+                DisclosureGroup("查看详情") {
+                    Text(job.exportDetails.joined(separator: "\n"))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }.font(.callout)
             }
 
             HStack(spacing: PKD.Space.xs) {
                 if job.state.canCancel {
                     Button("取消") { model.queue.cancel(job.id) }
-                        .font(.caption)
-                } else if job.state.canRetry {
+                        .font(.callout)
+                } else if job.canRetry {
                     Button("重试") { model.queue.retry(job.id) }
-                        .font(.caption)
+                        .font(.callout)
                 }
 
                 if let directory = job.resultDirectory {
                     Button("查看图片") {
                         model.exportGallery = ExportGalleryRequest(title: job.item.title, directory: directory)
                     }
-                    .font(.caption)
+                    .font(.callout)
                     // 这里只做「在 Finder 中定位」，与详情页的「打开输出」区分开
                     Button("在 Finder 中显示") {
                         model.revealInFinder(directory)
                     }
-                    .font(.caption)
+                    .font(.callout)
 
                     if job.imageExportDestination == nil, model.canExportSceneImages(for: job.item) {
                         Button(model.settings.sceneImageContent.actionTitle) {
                             model.requestExtraction(for: [job.item])
                         }
-                        .font(.caption)
+                        .font(.callout)
                     }
                 }
 
                 Spacer()
 
-                Text(job.durationText)
-                    .font(.caption)
-                    .foregroundStyle(PKD.Palette.tertiary)
+                if job.startedAt != nil {
+                    Text(job.durationText).font(.callout).foregroundStyle(PKD.Palette.secondary)
+                }
             }
             .pkdPillButton()
             .controlSize(.small)
@@ -224,51 +216,6 @@ struct JobRow: View {
                     .progressViewStyle(.linear)
             }
 
-        }
-    }
-
-    private func summaryRow(_ report: ExtractReport) -> some View {
-        HStack(spacing: PKD.Space.xs) {
-            if job.imageExportDestination != nil {
-                let count = job.exportedImages.map { $0.files.count + $0.skippedFiles.count } ?? 0
-                Text("\(count) 张可用图片")
-            } else {
-                Text("\(report.outputFileCount) 个文件")
-            }
-            if report.entriesSkipped > 0 {
-                Text("跳过 \(report.entriesSkipped)")
-            }
-            if !report.missingEntries.isEmpty {
-                StatusTag(symbol: "exclamationmark.triangle.fill", text: "缺失 \(report.missingEntries.count)", tint: .orange)
-            }
-        }
-        .font(.caption)
-        .foregroundStyle(PKD.Palette.secondary)
-    }
-
-    private var statusLabel: String {
-        if let output = job.outputSummary { return output }
-        switch job.state {
-        case .inspecting: return "准备中"
-        case .running: return job.imageExportDestination == nil ? "解包中" : "导出中"
-        case .partial: return job.staticImageNote == nil ? "部分完成" : "已合成静态图"
-        case .failed: return "失败"
-        default: return job.state.label
-        }
-    }
-
-    private var resultNote: String? {
-        switch job.state {
-        case .failed:
-            return job.imageExportDestination == nil ? "解包失败，可以重试。" : "无法导出图片，可以重试。"
-        case .partial:
-            if let missing = job.warnings.first(where: { $0.contains("未生成整图") }) { return missing }
-            if let note = job.staticImageNote { return note }
-            return job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"
-        case .succeeded where job.outputSummary == nil:
-            return job.warnings.first
-        default:
-            return nil
         }
     }
 
@@ -297,30 +244,96 @@ struct JobRow: View {
 
 extension ExtractJob {
     var staticImageNote: String? {
-        guard case .partial = state, report?.verdict == .success, warnings.count == 1,
-              let sceneReport, let result = exportedImages, result.failures.isEmpty,
-              let filename = result.sceneFilename, result.files.contains(filename) else { return nil }
-        if sceneReport.tileSummary != nil { return "整图已保存。拼接位置由接缝推断，请核对画面。" }
-        return "静态整图已保存。脚本、粒子和交互效果不随图片播放。"
+        guard state == .succeeded, let sceneReport, !sceneReport.originalPassthrough,
+              let result = exportedImages, let filename = result.sceneFilename,
+              result.files.contains(filename) else { return nil }
+        if sceneReport.tileSummary != nil { return "拼接位置由接缝推断，请核对画面。" }
+        return "静态图保留所选画面，不播放动画或交互效果。"
     }
 
     var outputSummary: String? {
-        guard case .succeeded = state, let output = exportedImages, output.isEmpty else { return nil }
+        guard state == .succeeded, let output = exportedImages, output.isEmpty else { return nil }
         if output.duplicateCount > 0 { return "已去重" }
         if output.filteredCount > 0 { return "无匹配图片" }
         return nil
     }
 
+    var queueStatus: String {
+        switch state {
+        case .inspecting: return "准备中"
+        case .running: return imageExportDestination == nil ? "解包中" : "导出中"
+        case .partial: return "部分完成"
+        case .failed: return "失败"
+        case .succeeded:
+            if let outputSummary { return outputSummary }
+            return staticImageNote == nil ? "已完成" : "已完成 · 静态图"
+        default: return state.label
+        }
+    }
+
+    /// Keep actionable information in the row, put engine diagnostics behind disclosure.
+    var queueNote: String? {
+        switch state {
+        case .failed:
+            if missingScene { return "无法生成整图。请在包预览中查看可用素材。" }
+            return canRetry ? "导出失败。请检查文件和保存位置后重试。" : "无法处理此壁纸包，请查看详情。"
+        case .partial:
+            if missingScene { return "未生成整图。已保存可用的图片散件。" }
+            if let count = report?.missingEntries.count, count > 0 { return "包内有 \(count) 项未保存，请查看详情。" }
+            return canRetry ? "部分文件未保存，可以重试。" : "部分内容未能保存，请查看详情。"
+        case .succeeded:
+            if let output = exportedImages, outputSummary == nil,
+               output.sceneFilename != nil, sceneImageContent == .both,
+               output.files.count + output.skippedFiles.count == 1 {
+                return "包内没有其他可导出的图片散件。"
+            }
+            if sceneReport?.tileSummary != nil { return staticImageNote }
+            if previewComparison?.status == .different { return previewComparison?.summary }
+            return nil
+        default: return nil
+        }
+    }
+
+    var resultSummary: String? {
+        guard resultDirectory != nil else { return nil }
+        guard let result = exportedImages else { return report.map { "输出 \($0.outputFileCount) 个文件" } }
+        var parts = [String]()
+        if result.sceneFilename != nil {
+            parts.append("已保存 1 张整图")
+            if result.files.count > 1 { parts.append("\(result.files.count - 1) 张散件") }
+        } else if !result.files.isEmpty {
+            parts.append("已保存 \(result.files.count) 张图片")
+        }
+        if !result.skippedFiles.isEmpty { parts.append("已跳过 \(result.skippedFiles.count) 张") }
+        if result.sceneFilename != nil, let sceneReport, sceneReport.outputWidth > 0 {
+            parts.append("\(sceneReport.outputWidth) × \(sceneReport.outputHeight)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     var exportDetails: [String] {
+        guard state.isTerminal else { return [] }
         var lines: [String] = []
         if let report = sceneReport { lines.append(report.summary) }
-        if let comparison = previewComparison { lines.append(comparison.summary + " · " + comparison.detail) }
+        if let note = staticImageNote, sceneReport?.tileSummary == nil { lines.append(note) }
+        if let comparison = previewComparison, comparison.status != .unavailable {
+            lines.append(comparison.summary + " · " + comparison.detail)
+        }
+        if !xray.isEmpty { lines.append("已分离 X-Ray 图片") }
         if let result = exportedImages {
             if result.filteredCount > 0 { lines.append("筛除 \(result.filteredCount) 张") }
             if result.duplicateCount > 0 { lines.append("去重 \(result.duplicateCount) 张") }
         }
+        if let report {
+            if report.entriesSkipped > 0 { lines.append("解包时跳过 \(report.entriesSkipped) 项") }
+            if !report.missingEntries.isEmpty { lines.append("未保存：\(report.missingEntries.prefix(5).joined(separator: "、"))") }
+        }
         if automaticRetryCount > 0 { lines.append("自动重试 \(automaticRetryCount) 次") }
         if case .failed(let cause) = state { lines.append(cause) }
+        for warning in warnings.prefix(5) where !lines.contains(warning) && warning != queueNote {
+            lines.append(warning)
+        }
+        if warnings.count > 5 { lines.append("另有 \(warnings.count - 5) 条提示，请查看日志。") }
         return lines
     }
 }

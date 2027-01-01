@@ -9,8 +9,8 @@ public struct QueueSummary: Sendable {
     public private(set) var cancelled = 0
     public var total: Int { queued + active + succeeded + partial + failed + cancelled }
     public var description: String {
-        let parts = [(queued, "排队"), (active, "进行中"), (succeeded, "成功"), (partial, "部分完成"), (failed, "失败"), (cancelled, "取消")]
-        return parts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " · ")
+        let parts = [(queued, "排队"), (active, "进行中"), (succeeded, "已完成"), (partial, "部分完成"), (failed, "失败"), (cancelled, "取消")]
+        return parts.filter { $0.0 > 0 }.map { "\($0.1) \($0.0)" }.joined(separator: " · ")
     }
     public init(states: [JobState]) {
         for state in states {

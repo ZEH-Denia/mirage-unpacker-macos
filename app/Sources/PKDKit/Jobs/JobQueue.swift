@@ -29,6 +29,31 @@ public final class JobQueue: ObservableObject {
     public var engineURL: URL?
     public var onStarted: ((ExtractJob) -> Void)?
     public var onFinished: ((ExtractJob) -> Void)?
+    /// 每次提交只结算一次。先处理最后一个任务的 onFinished，再通知整批收尾。
+    public var onBatchFinished: ((UUID) -> Void)?
+    private var pendingCounts: [UUID: Int] = [:]
+
+    private func track(_ job: ExtractJob, in batch: UUID) {
+        job.batchID = batch
+        pendingCounts[batch, default: 0] += 1
+    }
+
+    private func settle(_ batch: UUID) {
+        guard let count = pendingCounts[batch] else { return }
+        if count > 1 {
+            pendingCounts[batch] = count - 1
+        } else {
+            pendingCounts.removeValue(forKey: batch)
+            if pendingCounts.isEmpty && isPaused { isPaused = false }
+            if !terminating { onBatchFinished?(batch) }
+        }
+    }
+
+    public var canPause: Bool { jobs.contains { $0.state == .queued } }
+    public var retryableFailedCount: Int {
+        jobs.filter { if case .failed = $0.state { return $0.canRetry }; return false }.count
+    }
+
     /// Overridable only for isolated tests; production uses the user's temp dir.
     public var temporaryBase: URL?
 
@@ -86,6 +111,7 @@ public final class JobQueue: ObservableObject {
 
     public func restoreInterrupted() {
         guard !interrupted.entries.isEmpty else { return }
+        let batchID = UUID()
         var remaining = QueueCheckpoint()
         var groups: [UUID: BatchOutputs] = [:]
         for job in jobs {
@@ -98,6 +124,7 @@ public final class JobQueue: ObservableObject {
                 groups[id] = group
             }
             if let job = entry.restore(outputs: group) {
+                track(job, in: batchID)
                 jobs.append(job)
             } else {
                 remaining.entries.append(entry)
@@ -145,6 +172,7 @@ public final class JobQueue: ObservableObject {
                         settings: SettingsStore,
                         imageExportDestination: URL? = nil,
                         sceneImageContent: SceneImageContent? = nil) -> [ExtractJob] {
+        let batchID = UUID()
         var created: [ExtractJob] = []
         let root = imageExportDestination ?? settings.outputRoot
         let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
@@ -170,6 +198,7 @@ public final class JobQueue: ObservableObject {
             job.capturedOutputRoot = root
             let folder = (job.imageExportDirectory ?? job.outputDirectory).lastPathComponent
             job.targetKey = canonicalRoot.appendingPathComponent(folder).path.lowercased()
+            track(job, in: batchID)
             jobs.append(job)
             created.append(job)
         }
@@ -187,6 +216,7 @@ public final class JobQueue: ObservableObject {
             job.state = .cancelled
             job.endedAt = Date()
             temporaryLeases.removeValue(forKey: jobID)?.release()
+            settle(job.batchID)
             pump()
             return
         }
@@ -213,7 +243,13 @@ public final class JobQueue: ObservableObject {
     }
 
     public func retry(_ jobID: UUID) {
-        guard let job = jobs.first(where: { $0.id == jobID }), job.state.isTerminal else { return }
+        guard let job = jobs.first(where: { $0.id == jobID }), job.canRetry else { return }
+        retry(job, batchID: UUID())
+    }
+
+    private func retry(_ job: ExtractJob, batchID: UUID) {
+        track(job, in: batchID)
+        job.missingScene = false
         job.progress = ExtractProgress()
         job.progressBox.update(job.progress)
         job.report = nil
@@ -246,6 +282,7 @@ public final class JobQueue: ObservableObject {
     }
 
     public func retryAllFailed() {
+        let batchID = UUID()
         changingMany = true
         defer {
             changingMany = false
@@ -253,7 +290,7 @@ public final class JobQueue: ObservableObject {
             saveRecovery()
         }
         for job in jobs {
-            if case .failed = job.state { retry(job.id) }
+            if case .failed = job.state, job.canRetry { retry(job, batchID: batchID) }
         }
     }
 
@@ -287,6 +324,7 @@ public final class JobQueue: ObservableObject {
         if job.imageExportDestination != nil { prepareTemporaryOutput(for: job) }
         job.state = .inspecting
         job.startedAt = Date()
+        let batchID = job.batchID
         onStarted?(job)
         startTicker()
 
@@ -297,6 +335,7 @@ public final class JobQueue: ObservableObject {
             self.activeTargets.remove(job.targetKey)
             if let batch = job.batchOutputs { self.activeBatches.remove(batch.id) }
             self.activeCount -= 1
+            self.settle(batchID)
             self.stopTickerIfIdle()
             self.pump()
             self.saveRecovery()
@@ -465,7 +504,9 @@ public final class JobQueue: ObservableObject {
                 case .rendered(let report):
                     job.sceneReport = report
                     sceneImage = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
-                    warning = report.tileSummary ?? "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
+                    // 只请求静态图时，不播放脚本或粒子是正常行为，不代表有文件写入失败。
+                    warning = nil
+                    logSink.append(jobID: jobID, text: "已合成静态图：\(report.summary)", kind: .marker)
                 case .notNeeded(let originalImage, let report):
                     job.sceneReport = report
                     sceneImage = originalImage
@@ -480,6 +521,7 @@ public final class JobQueue: ObservableObject {
                         : "场景预览未完成：\(error)；未生成整图，保留可用散件。"
                 }
                 if let warning {
+                    job.missingScene = true
                     previewIncomplete = true
                     job.warnings.append(warning)
                     logSink.append(jobID: jobID, text: warning, kind: .warning)
