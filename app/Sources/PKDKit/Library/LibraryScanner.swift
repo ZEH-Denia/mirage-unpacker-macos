@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 // FileManager is thread-safe; each scan uses it synchronously from one detached task.
 public struct LibraryScanner: @unchecked Sendable {
@@ -7,7 +8,10 @@ public struct LibraryScanner: @unchecked Sendable {
 
     private let fileManager: FileManager
 
-    public init(fileManager: FileManager = .default) {
+    private let scopeByLibrary: Bool
+
+    public init(fileManager: FileManager = .default, scopeByLibrary: Bool = false) {
+        self.scopeByLibrary = scopeByLibrary
         self.fileManager = fileManager
     }
 
@@ -26,6 +30,7 @@ public struct LibraryScanner: @unchecked Sendable {
             return []
         }
 
+        let prefix = scopeByLibrary ? Self.libraryPrefix(for: root) : ""
         var items: [WallpaperItem] = []
         for folder in children {
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
@@ -33,7 +38,7 @@ public struct LibraryScanner: @unchecked Sendable {
             }
             let (project, issue) = readProject(in: folder)
             guard typeFilter.matches(type: project?.type ?? "") else { continue }
-            items.append(makeItem(folder: folder, project: project, projectIssue: issue))
+            items.append(makeItem(folder: folder, project: project, projectIssue: issue, prefix: prefix))
         }
 
         return items.sorted {
@@ -43,7 +48,17 @@ public struct LibraryScanner: @unchecked Sendable {
 
     public func makeItem(folder: URL) -> WallpaperItem {
         let (project, issue) = readProject(in: folder)
-        return makeItem(folder: folder, project: project, projectIssue: issue)
+        let prefix = scopeByLibrary ? Self.libraryPrefix(for: folder.deletingLastPathComponent()) : ""
+        return makeItem(folder: folder, project: project, projectIssue: issue, prefix: prefix)
+    }
+
+    /// 旧版默认素材库的数字 ID 与已生成的文件夹名保持兼容。自定义库按规范路径区分，
+    /// 每次扫描只解析一次根路径。缓存和输出目录不携带用户的绝对路径。
+    static func libraryPrefix(for root: URL) -> String {
+        let path = root.standardizedFileURL.resolvingSymlinksInPath().path
+        guard path != defaultRoot.standardizedFileURL.resolvingSymlinksInPath().path else { return "" }
+        let digest = SHA256.hash(data: Data(path.precomposedStringWithCanonicalMapping.utf8))
+        return "lib-" + digest.prefix(10).map { String(format: "%02x", $0) }.joined() + "-"
     }
 
     private func readProject(in folder: URL) -> (ProjectJSON?, ProjectIssue?) {
@@ -56,7 +71,7 @@ public struct LibraryScanner: @unchecked Sendable {
         }
     }
 
-    private func makeItem(folder: URL, project: ProjectJSON?, projectIssue: ProjectIssue?) -> WallpaperItem {
+    private func makeItem(folder: URL, project: ProjectJSON?, projectIssue: ProjectIssue?, prefix: String) -> WallpaperItem {
         let id = folder.lastPathComponent
         let title = project?.title ?? id
         let type = project?.type ?? ""
@@ -81,7 +96,8 @@ public struct LibraryScanner: @unchecked Sendable {
             .map(Int64.init) ?? 0
 
         return WallpaperItem(
-            id: id,
+            id: prefix + id,
+            workshopID: id,
             folderURL: folder,
             title: title,
             type: type,

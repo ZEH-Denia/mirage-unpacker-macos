@@ -9,8 +9,10 @@ public enum ProjectIssue: Sendable, Equatable, Hashable {
 }
 
 public struct WallpaperItem: Identifiable, Hashable, Sendable {
-    /// 素材库中的文件夹名，即 workshop id
+    /// 用于选择、历史、收藏及缓存的稳定标识。
     public let id: String
+    /// 原文件夹名，仅用于显示、搜索及排序。
+    public let workshopID: String
     public let folderURL: URL
     public let title: String
     /// 已转小写：scene / video / …
@@ -23,6 +25,7 @@ public struct WallpaperItem: Identifiable, Hashable, Sendable {
     public let issue: ProjectIssue?
 
     public init(id: String,
+                workshopID: String? = nil,
                 folderURL: URL,
                 title: String,
                 type: String,
@@ -33,6 +36,7 @@ public struct WallpaperItem: Identifiable, Hashable, Sendable {
                 pkgSize: Int64,
                 issue: ProjectIssue?) {
         self.id = id
+        self.workshopID = workshopID ?? id
         self.folderURL = folderURL
         self.title = title
         self.type = type

@@ -10,6 +10,7 @@ public struct HistoryEntry: Codable, Sendable, Equatable {
     public var xrayCleanFile: String?
     /// X-Ray 层图片文件名
     public var xrayLayerFile: String?
+    fileprivate var scoped: Bool?
 }
 
 /// 已解包索引：列表上的「已解包」标记与快捷入口。
@@ -20,12 +21,17 @@ public final class HistoryStore: ObservableObject {
     private let fileURL: URL
     private var saveTask: Task<Void, Never>?
 
-    public init(fileURL: URL? = nil) {
+    private var readable = true
+    private var dirty = false
+    private var scoped: Bool?
+
+    public init(fileURL: URL? = nil, legacyLibraryRoot: URL? = nil) {
+        scoped = legacyLibraryRoot == nil ? nil : true
         let base = fileURL?.deletingLastPathComponent() ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/PKD", isDirectory: true)
         try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         self.fileURL = fileURL ?? base.appendingPathComponent("history.json")
-        load()
+        load(legacyLibraryRoot: legacyLibraryRoot)
     }
 
     /// 纯字典查询（无 IO），用于列表过滤的高频路径。
@@ -33,15 +39,16 @@ public final class HistoryStore: ObservableObject {
         entries[id]
     }
 
-    /// 带磁盘校验的查询（目录被删或已无产物则清除标记）。
+    /// 离线、权限不足或路径暂时不可见均不等于已删除。先保留索引，重连后可再次验证。
+    /// 仅成功读取且确认没有可见产物时清除标记。应用主动清理时另行调用 remove。
     public func validatedEntry(for id: String) -> HistoryEntry? {
         guard let entry = entries[id] else { return nil }
-        let fm = FileManager.default
         let directory = URL(fileURLWithPath: entry.outputPath, isDirectory: true)
-        let visibleEntries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles])
-        if !fm.fileExists(atPath: entry.outputPath) || visibleEntries?.isEmpty == true {
-            entries.removeValue(forKey: id)
-            scheduleSave()
+        guard let visibleEntries = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [], options: [.skipsHiddenFiles]
+        ) else { return nil }
+        guard !visibleEntries.isEmpty else {
+            remove(id: id)
             return nil
         }
         return entry
@@ -59,7 +66,8 @@ public final class HistoryStore: ObservableObject {
             verdict: verdict,
             fileCount: fileCount,
             xrayCleanFile: xrayCleanFile,
-            xrayLayerFile: xrayLayerFile
+            xrayLayerFile: xrayLayerFile,
+            scoped: scoped
         )
         scheduleSave()
     }
@@ -69,22 +77,50 @@ public final class HistoryStore: ObservableObject {
         scheduleSave()
     }
 
-    private func load() {
-        guard let data = try? Data(contentsOf: fileURL) else { return }
-        entries = (try? JSONDecoder().decode([String: HistoryEntry].self, from: data)) ?? [:]
+    private func load(legacyLibraryRoot: URL?) {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            let old = try JSONDecoder().decode([String: HistoryEntry].self, from: Data(contentsOf: fileURL))
+            if let root = legacyLibraryRoot, old.values.contains(where: { $0.scoped != true }) {
+                let scope = try LegacyLibraryScope(root: root, beside: fileURL)
+                var migrated: [String: HistoryEntry] = [:]
+                for (id, var entry) in old {
+                    let key = entry.scoped == true ? id : scope.key(id)
+                    // 归属不明确时不要覆盖已有内容。
+                    guard migrated[key] == nil else { readable = false; return }
+                    entry.scoped = true
+                    migrated[key] = entry
+                }
+                entries = migrated
+                dirty = true
+                flush()
+            } else {
+                entries = old
+            }
+        } catch { readable = false }
     }
 
     private func scheduleSave() {
+        dirty = true
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.saveNow()
+            self.flush()
         }
     }
 
-    private func saveNow() {
-        guard let data = try? JSONEncoder().encode(entries) else { return }
-        try? data.write(to: fileURL, options: .atomic)
+    /// 应用正常退出时也调用。写入失败保留待保存标记，下一次可重试。
+    @discardableResult
+    public func flush() -> Bool {
+        saveTask?.cancel()
+        saveTask = nil
+        guard dirty else { return true }
+        guard readable else { return false }
+        do {
+            try JSONEncoder().encode(entries).write(to: fileURL, options: .atomic)
+            dirty = false
+            return true
+        } catch { return false }
     }
 }

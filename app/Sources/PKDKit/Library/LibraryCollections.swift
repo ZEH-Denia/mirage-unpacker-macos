@@ -7,19 +7,33 @@ public final class LibraryCollections: ObservableObject {
     private struct Snapshot: Codable {
         var favorites: Set<String> = []
         var visits: [String: Date] = [:]
+        var scoped: Bool?
     }
     @Published public private(set) var favoriteIDs: Set<String> = []
     @Published public private(set) var visits: [String: Date] = [:]
     private let file: URL
     private var readable = true
 
-    public init(fileURL: URL? = nil) {
+    private var scoped: Bool?
+
+    public init(fileURL: URL? = nil, legacyLibraryRoot: URL? = nil) {
+        scoped = legacyLibraryRoot == nil ? nil : true
         file = fileURL ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/PKD/collections.json")
         if FileManager.default.fileExists(atPath: file.path) {
             do {
                 let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: file))
-                favoriteIDs = snapshot.favorites
-                visits = snapshot.visits
+                if snapshot.scoped != true, let root = legacyLibraryRoot {
+                    let scope = try LegacyLibraryScope(root: root, beside: file)
+                    let mapped = Snapshot(
+                        favorites: Set(snapshot.favorites.map(scope.key)),
+                        visits: Dictionary(snapshot.visits.map { (scope.key($0.key), $0.value) }, uniquingKeysWith: max)
+                    )
+                    try save(mapped)
+                } else {
+                    scoped = snapshot.scoped
+                    favoriteIDs = snapshot.favorites
+                    visits = snapshot.visits
+                }
             } catch { readable = false }
         }
     }
@@ -42,6 +56,8 @@ public final class LibraryCollections: ObservableObject {
 
     private func save(_ next: Snapshot) throws {
         guard readable else { throw CollectionError.unreadable }
+        var next = next
+        next.scoped = scoped
         let data = try JSONEncoder().encode(next)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: file, options: .atomic)

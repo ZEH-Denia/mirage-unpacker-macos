@@ -1,5 +1,4 @@
 import Foundation
-import PKDKit
 
 /// 素材库排序方式。
 ///
@@ -51,8 +50,8 @@ public enum LibrarySort: String, CaseIterable, Identifiable {
                 }
             case .idAsc, .idDesc:
                 // workshop id 是数字串，按数值比较才符合直觉
-                let left = Int64(lhs.id) ?? 0
-                let right = Int64(rhs.id) ?? 0
+                let left = Int64(lhs.workshopID) ?? 0
+                let right = Int64(rhs.workshopID) ?? 0
                 if left != right {
                     return self == .idAsc ? left < right : left > right
                 }
