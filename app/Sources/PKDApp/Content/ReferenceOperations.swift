@@ -16,6 +16,8 @@ struct ReferenceQueueSnapshot: Encodable, Equatable {
         let status: String
         let duration: String
         let isRunning: Bool
+        let canCancel: Bool
+        let canRetry: Bool
         let isTerminal: Bool
         let fraction: Double?
         let phase: String?
@@ -181,7 +183,8 @@ enum ReferenceOperations {
 
         return ReferenceQueueSnapshot.Job(id: job.id.uuidString, title: job.item.title, size: job.item.sizeText,
                                           state: state, status: status, duration: job.durationText,
-                                          isRunning: job.state.isRunning, isTerminal: job.state.isTerminal,
+                                          isRunning: job.state.isRunning, canCancel: job.state.canCancel,
+                                          canRetry: job.state.canRetry, isTerminal: job.state.isTerminal,
                                           fraction: job.state.isRunning ? job.progress.fraction : nil,
                                           phase: job.state.isRunning ? job.progress.phaseText : nil, details: details,
                                           note: note, hasResults: hasResults, exportTitle: exportTitle)
@@ -197,10 +200,10 @@ enum ReferenceOperations {
             guard let token = payload["id"] as? String, let id = UUID(uuidString: token),
                   let job = model.queue.jobs.first(where: { $0.id == id }) else { return }
             switch action {
-            case "operationQueueCancel" where job.state.isRunning:
+            case "operationQueueCancel" where job.state.canCancel:
                 model.queue.cancel(job.id)
             case "operationQueueRetry":
-                if case .failed = job.state { model.queue.retry(job.id) }
+                if job.state.canRetry { model.queue.retry(job.id) }
             case "operationQueuePictures":
                 if let directory = job.resultDirectory {
                     model.exportGallery = ExportGalleryRequest(title: job.item.title, directory: directory)

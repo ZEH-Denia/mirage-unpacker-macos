@@ -42,8 +42,8 @@ function JobEntry({ job, send }) {
     {job.note && <p className="operation-detail">{job.note}</p>}
     <div className="operation-job-footer">
       <div className="operation-actions">
-        {job.isRunning && operationButton("取消", action("operationQueueCancel"), job.state === "cancelling")}
-        {job.state === "failed" && operationButton("重试", action("operationQueueRetry"))}
+        {job.canCancel && operationButton("取消", action("operationQueueCancel"), job.state === "cancelling")}
+        {job.canRetry && operationButton("重试", action("operationQueueRetry"))}
         {job.hasResults && operationButton("查看图片", action("operationQueuePictures"))}
         {job.hasResults && operationButton("在 Finder 中显示", action("operationQueueReveal"))}
         {job.exportTitle && operationButton(job.exportTitle, action("operationQueueExport"))}

@@ -79,7 +79,7 @@ run_stage() {
 }
 
 ARCH="$(uname -m)"
-echo "==> 1 编译（$ARCH，--disable-sandbox）"
+echo "==> 1 编译（${ARCH}，--disable-sandbox）"
 cd "$ROOT" || exit 1
 if /usr/bin/swift build --disable-sandbox -j "${PKD_BUILD_JOBS:-3}" >"$LOG_DIR/build.log" 2>&1; then
   pass "swift build（$ARCH debug）"

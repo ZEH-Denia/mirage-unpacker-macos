@@ -22,9 +22,12 @@ if [ ! -f "$ARCHIVE" ]; then
   exit 1
 fi
 
+[[ "$TAG" == "v$VERSION" ]] || { echo "标签与版本不符"; exit 1; }
+bash "$ROOT/scripts/check-bundle.sh" "$ROOT/dist/PKD.app" "$VERSION" "${PKD_BUILD:-$VERSION}"
 TEMP_DIR="$(mktemp -d)"
 STAGED_FEED=""
 trap 'rm -rf "$TEMP_DIR"; if [ -n "$STAGED_FEED" ]; then rm -f "$STAGED_FEED"; fi' EXIT
+[ -f "$ARCHIVE.sha256" ] || { echo "缺少 DMG 摘要"; exit 1; }
 # 只将已核对摘要和内容的副本交给 Sparkle，检查失败时保持现有更新源不变。
 cp "$ARCHIVE" "$TEMP_DIR/"
 python3 "$REPO/scripts/privacy/guard.py" dmg "$TEMP_DIR/$(basename "$ARCHIVE")" \

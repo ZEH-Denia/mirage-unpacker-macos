@@ -21,7 +21,7 @@ PKD 是一款从 Wallpaper Engine 场景壁纸包 `scene.pkg` 提取素材的 Ma
 
 1. **完成首次设置。** 阅读文件访问说明，点击「同意并继续」，确认素材库、输出目录和导出方式。完成后，PKD 会扫描素材库。已有设置会在升级时保留。
 2. **打开壁纸。** 使用 Mirage 时，在素材库里选一张场景壁纸。已有本地文件时，把 `.pkg` 或包含壁纸包的文件夹拖进 PKD，也可按 `⌘O` 打开。临时导入项只保留到本次会话结束。
-3. **解包或导出。** 选中壁纸后点窗口底部的导出按钮，或按 `⌘↩`。按钮旁的下拉菜单可切换本次导出方式。按住 `⌘` 可多选，再一起加入队列。
+3. **解包或导出。** 选中壁纸后点窗口底部的导出按钮，或按 `⌘↩`。点击工具栏「更多操作 › 选择本次导出方式」可单独指定此次任务的模式。按住 `⌘` 可多选，再一起加入队列。
 4. **查看结果。** 选中壁纸后点「详情」，或到「队列」查看结果。图片可在 PKD 中预览，也可用「打开保存文件夹」在 Finder 中查看。
 
 ## 选哪种导出方式
@@ -94,9 +94,11 @@ cd mirage-unpacker-macos
 release_version=$(cat VERSION)
 tag="v$release_version"
 name="Mirage-Unpacker-for-macOS-$release_version.dmg"
-(cd app && PKD_VERSION="$release_version" PKD_BUILD="$release_version" ./scripts/make-app.sh)
-(cd app && ./scripts/package-release.sh "$release_version")
+(cd app && PKD_VERSION="$release_version" PKD_BUILD="$release_version" ./scripts/make-app.sh &&
+ ./scripts/package-release.sh "$release_version")
 ```
+
+本地构建默认使用临时签名。需要进行 Apple 公证时，在已获发布授权的环境中为上述两步导出 `PKD_SIGN_IDENTITY`（Developer ID Application）和 `PKD_NOTARY_PROFILE`（已保存到钥匙串的 notarytool 配置名）。打包脚本会签名并提交 DMG，等待公证、装订与验证，最后生成摘要。代码仓库和日志中不得保存凭据。未配置时不会提交。构建或校验失败必须停止，不能使用 dist 中的旧包。
 
 获得发布授权后，把 `app/dist/` 下本次生成的 DMG 和同名 `.dmg.sha256` 文件一起上传至对应版本的 GitHub Release 草稿。使用已登录的 GitHub CLI 将草稿中的两个文件下载到空目录，并用本地构建时保存的校验值核对。任一步失败就停止发布，重新构建并复核。
 

@@ -34,11 +34,12 @@ public enum ThumbnailLoader {
         return image
     }
 
-    private static func modificationStamp(of url: URL) -> Int {
+    private static func modificationStamp(of url: URL) -> String {
+        let url = URL(fileURLWithPath: url.path)
         let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
         let time = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
         let size = values?.fileSize ?? 0
-        return Int(time) ^ size
+        return "\(time.bitPattern):\(size)"
     }
 }
 

@@ -65,7 +65,7 @@ struct WallpaperGridView: View {
                 .overlay {
                     shape.strokeBorder(PKD.Palette.hairline, lineWidth: 1).allowsHitTesting(false)
                 }
-                .task(id: glassPreviewURL) { await loadGlassArtwork(glassPreviewURL) }
+                .task(id: "\(glassPreviewURL?.path ?? ""):\(model.thumbnailRevision)") { await loadGlassArtwork(glassPreviewURL) }
         } else {
             header.pkdWorkspacePanel()
         }
@@ -233,6 +233,7 @@ struct WallpaperGridView: View {
                     ) {
                         handleTap(item)
                     }
+                    .id("\(item.id):\(model.thumbnailRevision)")
                     .contextMenu {
                         Button(model.collections.favoriteIDs.contains(item.id) ? "取消收藏" : "收藏") { model.toggleFavorite(item) }
                         if item.id.hasPrefix("local-") {

@@ -49,7 +49,7 @@ final class AppModel: ObservableObject {
         var imageOnly: Bool { sceneImageContent != nil }
         var actionTitle: String { sceneImageContent?.actionTitle ?? "完整解包" }
         let estimateBytes: Int64
-        let availableBytes: Int64?
+        let diskChecks: [DiskSpace.Check]
     }
 
     enum FirstRunStep {
@@ -99,6 +99,10 @@ final class AppModel: ObservableObject {
     @Published var loadingInfo: Set<String> = []
     @Published var engineStatus: EngineStatus = .unknown
     @Published var isScanning = false
+    @Published private(set) var thumbnailRevision: UInt64 = 0
+    private var scanRevision: UInt64 = 0
+    private var scanTask: Task<[WallpaperItem], Never>?
+    private var displayedRoot: URL?
     /// 侧栏可见性（@State 在本工具链不可用，状态一律放这里）
     @Published var columnVisibility: NavigationSplitViewVisibility = .all
     /// 日志检查器是否展开
@@ -109,7 +113,7 @@ final class AppModel: ObservableObject {
     @Published var isImporting = false
     @Published var isDropTargeted = false
     private var importedItems: [WallpaperItem] = []
-    private(set) lazy var collections = LibraryCollections(fileURL: historyBase.appendingPathComponent("collections.json"))
+    private(set) lazy var collections = LibraryCollections(fileURL: historyBase.appendingPathComponent("collections.json"), legacyLibraryRoot: DevelopmentEnvironment.root == nil ? settings.libraryRoot : nil)
 
     // MARK: 素材库查询
 
@@ -153,7 +157,7 @@ final class AppModel: ObservableObject {
     private var historyBase: URL {
         DevelopmentEnvironment.root?.appendingPathComponent("History") ?? supportBase
     }
-    private(set) lazy var history = HistoryStore(fileURL: historyBase.appendingPathComponent("history.json"))
+    private(set) lazy var history = HistoryStore(fileURL: historyBase.appendingPathComponent("history.json"), legacyLibraryRoot: DevelopmentEnvironment.root == nil ? settings.libraryRoot : nil)
     private(set) lazy var log = LogSink(logDirectory: DevelopmentEnvironment.root?.appendingPathComponent("Logs"))
     private(set) lazy var queue = JobQueue(engineURL: nil, log: log)
     /// 产物归属记录（应用私有，0600，不进入 Git）
@@ -509,7 +513,7 @@ final class AppModel: ObservableObject {
             if onlyXRay, !XRayFilter.hasXRay.matches(xrayState(for: item.id)) { return false }
             if !searchText.isEmpty {
                 let matches = item.title.localizedCaseInsensitiveContains(searchText)
-                    || item.id.contains(searchText)
+                    || item.workshopID.contains(searchText)
                     || (item.id.hasPrefix("local-") && item.folderURL.lastPathComponent.localizedCaseInsensitiveContains(searchText))
                 if !matches { return false }
             }
@@ -742,16 +746,29 @@ final class AppModel: ObservableObject {
     // MARK: - 素材库
 
     func refresh() {
-        guard isReady, !isScanning else { return }
+        guard isReady else { return }
+        scanRevision &+= 1
+        let revision = scanRevision
+        scanTask?.cancel()
         isScanning = true
         let root = DevelopmentEnvironment.root?.appendingPathComponent("Library") ?? settings.libraryRoot
-
+        let scoped = DevelopmentEnvironment.root == nil
+        if displayedRoot != root {
+            items = importedItems
+            selection.removeAll()
+            selectionAnchor = nil
+            pendingConfirm = nil
+            displayedRoot = root
+        }
+        let worker = Task.detached(priority: .userInitiated) {
+            LibraryScanner(scopeByLibrary: scoped).scan(root: root, typeFilter: .scene)
+        }
+        scanTask = worker
         Task { [weak self] in
-            let scanned = await Task.detached(priority: .userInitiated) {
-                LibraryScanner().scan(root: root, typeFilter: .scene)
-            }.value
-
-            guard let self else { return }
+            let scanned = await worker.value
+            guard let self, self.scanRevision == revision, !worker.isCancelled else { return }
+            self.scanTask = nil
+            self.thumbnailRevision &+= 1
             var combined = scanned
             if !self.importedItems.isEmpty {
                 let scannedPaths = Set(scanned.compactMap { $0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path })
@@ -901,10 +918,10 @@ final class AppModel: ObservableObject {
                 items: targets,
                 sceneImageContent: imageContent,
                 estimateBytes: estimate,
-                availableBytes: DiskSpace.availableBytes(
-                    at: imageOnly
-                        ? FileManager.default.temporaryDirectory
-                        : settings.outputRoot
+                diskChecks: DiskSpace.checks(
+                    estimate: estimate,
+                    work: imageOnly ? FileManager.default.temporaryDirectory : settings.outputRoot,
+                    destination: imageOnly ? settings.imageExportRoot : nil
                 )
             )
         } else {
@@ -974,7 +991,7 @@ final class AppModel: ObservableObject {
             xrayLayerFile: job.xray.xrayFiles.first
         )
         if let preState, preState.url.standardizedFileURL == recordPath.standardizedFileURL {
-            let allowedRoot = job.imageExportDestination ?? settings.outputRoot
+            let allowedRoot = job.imageExportDestination ?? job.capturedOutputRoot ?? settings.outputRoot
             let outcome = ownershipStore.recordAfterExport(
                 directory: recordPath,
                 itemID: job.item.id,
@@ -1085,7 +1102,7 @@ final class AppModel: ObservableObject {
     func showResults(for item: WallpaperItem) {
         markVisited(item)
         guard let entry = history.validatedEntry(for: item.id) else {
-            alertMessage = "导出目录不存在，请重新导出后查看。"
+            alertMessage = history.entry(for: item.id) == nil ? "暂无导出记录，请先导出。" : "输出目录暂时无法访问，请检查外置盘和文件夹权限后重试。"
             return
         }
         exportGallery = ExportGalleryRequest(title: item.title, directory: URL(fileURLWithPath: entry.outputPath))
@@ -1117,7 +1134,7 @@ final class AppModel: ObservableObject {
         if FileManager.default.fileExists(atPath: dir.path) {
             NSWorkspace.shared.open(dir)
         } else {
-            alertMessage = "输出目录不存在，可能尚未解包。"
+            alertMessage = history.entry(for: item.id) == nil ? "输出目录不存在，可能尚未解包。" : "输出目录暂时无法访问，请检查外置盘和文件夹权限后重试。"
         }
     }
 

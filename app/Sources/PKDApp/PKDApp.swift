@@ -212,6 +212,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         // 同步强杀子进程：否则退出后 repkg 会继续往输出目录写 GB 级文件
-        if let model = AppModel.current, model.isReady { model.queue.terminateAllChildren() }
+        if let model = AppModel.current, model.isReady {
+            model.queue.terminateAllChildren()
+            model.history.flush()
+        }
     }
 }

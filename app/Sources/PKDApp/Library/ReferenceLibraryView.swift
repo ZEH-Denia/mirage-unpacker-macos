@@ -135,6 +135,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
         private var failedThumbnails: Set<URL> = []
         private var pendingThumbnails: [Thumbnail] = []
         private var thumbnailFlushScheduled = false
+        private var thumbnailRevision: UInt64 = 0
         private var observers: Set<AnyCancellable> = []
         private var jobObservers: Set<AnyCancellable> = []
         private var observedJobIDs: [UUID] = []
@@ -419,6 +420,16 @@ struct ReferenceLibraryView: NSViewRepresentable {
             case .workspace:
                 break
             }
+            if thumbnailRevision != model.thumbnailRevision {
+                thumbnailRevision = model.thumbnailRevision
+                thumbnailCache.removeAllObjects()
+                failedThumbnails.removeAll()
+                pendingThumbnails.removeAll()
+                queuedThumbnails.removeAll()
+                scheduledThumbnails.removeAll()
+                thumbnailWaiters.removeAll()
+                libraryRowsDirty = true
+            }
             let jobs = model.queue.jobs
             let jobIDs = jobs.map(\.id)
             if observedJobIDs != jobIDs {
@@ -470,7 +481,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 sidebar: model.columnVisibility != .detailOnly,
                 compactGrid: appearance.density == .compact,
                 operations: inLibrary ? nil : ReferenceOperations.snapshot(model),
-                scanning: model.isScanning, busy: model.isImporting,
+                scanning: model.isScanning, thumbnailRevision: thumbnailRevision, busy: model.isImporting,
                 exportTitle: model.extractionActionTitle,
                 jobs: jobs.map { TaskState(id: $0.id.uuidString, title: $0.item.title,
                                            state: stateName($0.state), label: $0.state.label) },
@@ -562,7 +573,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
 
         private func sendThumbnail(id: String, data: String?) {
             guard ready else { return }
-            pendingThumbnails.append(Thumbnail(id: id, data: data))
+            pendingThumbnails.append(Thumbnail(revision: thumbnailRevision, id: id, data: data))
             guard !thumbnailFlushScheduled else { return }
             thumbnailFlushScheduled = true
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(12)) { [weak self] in
@@ -579,11 +590,16 @@ struct ReferenceLibraryView: NSViewRepresentable {
             while activeThumbnailLoads < 2 && !queuedThumbnails.isEmpty {
                 let url = queuedThumbnails.removeFirst()
                 activeThumbnailLoads += 1
+                let revision = thumbnailRevision
                 let load = Task.detached(priority: .utility) { Self.jpegDataURI(url: url) }
                 Task { [weak self] in
                     let data = await load.value
                     guard let self else { return }
                     self.activeThumbnailLoads -= 1
+                    guard revision == self.thumbnailRevision else {
+                        self.startThumbnailLoads()
+                        return
+                    }
                     self.scheduledThumbnails.remove(url)
                     let recipients = self.thumbnailWaiters.removeValue(forKey: url) ?? []
                     if let data {
@@ -629,6 +645,7 @@ private struct Item: Encodable, Equatable {
 }
 
 private struct Thumbnail: Encodable {
+    let revision: UInt64
     let id: String
     let data: String?
 }
@@ -689,6 +706,7 @@ private struct Snapshot: Encodable, Equatable {
     let compactGrid: Bool
     let operations: ReferenceOperationsSnapshot?
     let scanning: Bool
+    let thumbnailRevision: UInt64
     let busy: Bool
     let exportTitle: String
     let jobs: [TaskState]

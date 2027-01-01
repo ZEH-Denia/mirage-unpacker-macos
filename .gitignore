@@ -27,3 +27,11 @@ tools/testdata/out/
 .idea/
 *.swp
 __pycache__/
+
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json
+
+.projectmem/
+.codegraph/

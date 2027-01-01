@@ -154,10 +154,10 @@ struct JobRow: View {
             }
 
             HStack(spacing: PKD.Space.xs) {
-                if job.state.isRunning {
+                if job.state.canCancel {
                     Button("取消") { model.queue.cancel(job.id) }
                         .font(.caption)
-                } else if case .failed = job.state {
+                } else if job.state.canRetry {
                     Button("重试") { model.queue.retry(job.id) }
                         .font(.caption)
                 }

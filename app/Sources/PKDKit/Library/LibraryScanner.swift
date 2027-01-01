@@ -33,6 +33,7 @@ public struct LibraryScanner: @unchecked Sendable {
         let prefix = scopeByLibrary ? Self.libraryPrefix(for: root) : ""
         var items: [WallpaperItem] = []
         for folder in children {
+            if Task.isCancelled { return [] }
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
                 continue
             }

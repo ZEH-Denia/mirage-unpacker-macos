@@ -192,7 +192,7 @@ public enum ExperimentalPuppetPreview {
                     guard descriptor["puppet"] == nil || puppet != nil else { throw PreviewError.unsupportedScene }
                     let textureURLs = try ["png", "jpg", "jpeg", "webp"].map { try safeURL(texturePath + "." + $0) }
                     guard let texture = textureURLs.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
-                        throw PreviewError.invalidTexture
+                        throw PreviewError.missingTexture(texturePath + ".tex")
                     }
                     // 先判断是否真的会绘制；不可见图层不应因外观属性而回退整张预览。
                     let alpha = try normalizedAlpha(object["alpha"])
@@ -589,10 +589,12 @@ public enum ExperimentalPuppetPreview {
     }
     private enum PreviewError: LocalizedError {
         case unsupportedScene, invalidModel, invalidTexture, writeFailed
+        case missingTexture(String)
         var errorDescription: String? {
             switch self {
             case .unsupportedScene: return "场景结构或引用暂不支持静态预览"
             case .invalidModel: return "puppet 模型格式无效或暂不支持"
+            case .missingTexture(let path): return "缺少已引用纹理：\(path)"
             case .invalidTexture: return "图集不存在或尺寸不匹配，请启用 TEX 转换"
             case .writeFailed: return "无法写入场景预览"
             }

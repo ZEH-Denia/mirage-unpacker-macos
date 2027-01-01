@@ -12,7 +12,10 @@ SINGLE="$OUT/single.pkg"
 mkdir -p "$OUT" || exit 2
 printf 'repo=%s\nout=%s\n' "$REPO" "$OUT" > "$OUT/env.txt"
 command -v swiftc >/dev/null 2>&1 || { echo "❌ 前置条件缺失：swiftc" >&2; exit 2; }
-[ -f "$REPO/app/.build/debug/libPKDKit.a" ] || { echo "❌ 前置条件缺失：先 swift build --disable-sandbox" >&2; exit 2; }
+DEBUG_DIR="$REPO/app/.build/debug"
+KIT_LINK=("$DEBUG_DIR/libPKDKit.a")
+if [ ! -f "${KIT_LINK[0]}" ]; then KIT_LINK=("$DEBUG_DIR/PKDKit.build/"*.swift.o); fi
+[ -f "${KIT_LINK[0]}" ] || { echo "❌ 前置条件缺失：先 swift build --disable-sandbox" >&2; exit 2; }
 [ -f "$PKG" ] || { echo "❌ 前置条件缺失：$PKG" >&2; exit 2; }
 python3 -B - "$REPO/tools/testdata" "$SINGLE" <<'PYTHON' || exit 2
 from pathlib import Path
@@ -24,7 +27,7 @@ Path(sys.argv[2]).write_bytes(build_pkg([("materials/simple.tex", build_tex(64, 
 PYTHON
 printf '%s\n' '#!/bin/bash' 'if [ "$1" = "extract" ]; then exec sleep 30; fi' 'echo start' 'echo Done' 'exit 0' > "$FAKE"
 chmod +x "$FAKE"
-if ! swiftc -parse-as-library -I "$REPO/app/.build/debug" -L "$REPO/app/.build/debug" -lPKDKit \
+if ! swiftc -parse-as-library -I "$DEBUG_DIR" -I "$DEBUG_DIR/Modules" "${KIT_LINK[@]}" \
     "$REPO/tools/dev/fault-jobqueue-temp-tests.swift" -o "$BIN" > "$OUT/compile.log" 2>&1; then
   echo "❌ JobQueue temp 测试编译失败（见 $OUT/compile.log）" >&2
   tail -20 "$OUT/compile.log" >&2

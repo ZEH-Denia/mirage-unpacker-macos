@@ -60,6 +60,17 @@ if CommandLine.arguments.contains("--storage-safety") {
 
 // MARK: - 队列集成测试入口（pkd-selftest --queue <pkg>）
 
+if CommandLine.arguments.contains("--library-identity") {
+    do {
+        try await runLibraryIdentityTests()
+        print("✅ 素材库身份、迁移、离线与历史保存通过")
+        exit(0)
+    } catch {
+        print("❌ \(error)")
+        exit(1)
+    }
+}
+
 if CommandLine.arguments.contains("--first-run-settings") {
     verifyFirstRunSettings()
     print(failures == 0 ? "✅ 首次设置通过（\(checks) 项断言）" : "❌ \(failures) 项失败")
@@ -129,9 +140,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--pose-probe"), index + 1 <
         let modelName = url.lastPathComponent
         let object = objects.first { object in
             guard let image = object["image"] as? String, image.hasSuffix(".json"),
-                  let modelPath = try? sceneURL.deletingLastPathComponent()
-                    .appendingPathComponent(image),
-                  let modelData = try? Data(contentsOf: modelPath),
+                  let modelData = try? Data(contentsOf: sceneURL.deletingLastPathComponent().appendingPathComponent(image)),
                   let model = try? JSONSerialization.jsonObject(with: modelData) as? [String: Any],
                   let puppet = model["puppet"] as? String else { return false }
             return puppet.hasSuffix(modelName)

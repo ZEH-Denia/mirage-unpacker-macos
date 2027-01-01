@@ -12,6 +12,8 @@ if [ ! -d "$APP" ]; then
 fi
 
 VERSION="${1:-$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")}"
+BUILD="${PKD_BUILD:-$VERSION}"
+bash "$ROOT/scripts/check-bundle.sh" "$APP" "$VERSION" "$BUILD"
 OUT="$ROOT/dist/Mirage-Unpacker-for-macOS-$VERSION.dmg"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/pkd-release-dmg.XXXXXX")"
 CANDIDATE=""
@@ -21,16 +23,23 @@ NAME="$(basename "$OUT")"
 
 # 以 ditto 保留 app bundle 的资源分支、扩展属性和框架符号链接。
 ditto "$APP" "$STAGING/PKD.app"
-codesign --verify --deep --strict "$STAGING/PKD.app"
-bash "$ROOT/scripts/check-release-paths.sh" "$STAGING/PKD.app/Contents/MacOS/PKD"
+bash "$ROOT/scripts/check-bundle.sh" "$STAGING/PKD.app" "$VERSION" "$BUILD"
 ln -s /Applications "$STAGING/Applications"
 
 # 压缩只读磁盘映像可直接挂载安装；Sparkle 也可使用同一个 DMG 更新。
-diskutil image create from \
-  --volumeName "Mirage Unpacker $VERSION" \
-  --format UDZO \
-  "$STAGING" \
-  "$CANDIDATE/$NAME"
+if [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ]]; then
+  diskutil image create from --volumeName "Mirage Unpacker $VERSION" --format UDZO "$STAGING" "$CANDIDATE/$NAME"
+else
+  hdiutil create -volname "Mirage Unpacker $VERSION" -format UDZO -srcfolder "$STAGING" "$CANDIDATE/$NAME"
+fi
+if [[ -n "${PKD_NOTARY_PROFILE:-}" ]]; then
+  [[ -n "${PKD_SIGN_IDENTITY:-}" && "${PKD_SIGN_IDENTITY:-}" != - ]] || { echo "公证需要 Developer ID 签名"; exit 1; }
+  codesign -dv --verbose=4 "$STAGING/PKD.app" 2>&1 | grep '^Authority=Developer ID Application:' >/dev/null
+  codesign --timestamp --sign "$PKD_SIGN_IDENTITY" "$CANDIDATE/$NAME"
+  xcrun notarytool submit "$CANDIDATE/$NAME" --keychain-profile "$PKD_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$CANDIDATE/$NAME"
+  xcrun stapler validate "$CANDIDATE/$NAME"
+fi
 
 # 先检查最终映像，失败时不替换上一次通过检查的产物。
 (cd "$CANDIDATE" && shasum -a 256 "$NAME" > "$NAME.sha256")

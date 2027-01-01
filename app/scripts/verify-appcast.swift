@@ -20,6 +20,7 @@ do {
     }
     let publicKey = try Curve25519.Signing.PublicKey(rawRepresentation: rawKey)
 
+    let expectedBuild = ProcessInfo.processInfo.environment["PKD_BUILD"] ?? arguments[4]
     let feed = try Data(contentsOf: URL(fileURLWithPath: arguments[2]))
     // Sparkle 2.10.1 signs the original XML bytes before this trailer.
     let marker = Data("<!-- sparkle-signatures:\n".utf8)
@@ -45,6 +46,7 @@ do {
     let channels = document.rootElement()?.elements(forName: "channel") ?? []
     let items = channels.flatMap { $0.elements(forName: "item") }
     guard items.count == 1,
+          items[0].elements(forLocalName: "version", uri: sparkle).first?.stringValue == expectedBuild,
           items[0].elements(forLocalName: "shortVersionString", uri: sparkle).first?.stringValue == arguments[4] else {
         reject("appcast 应只包含指定发布版本。")
     }

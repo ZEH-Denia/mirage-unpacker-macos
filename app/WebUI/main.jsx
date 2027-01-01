@@ -49,6 +49,7 @@ const modes = [
 const thumbnailCache = new Map()
 const pendingThumbnails = new Map()
 const thumbnailListeners = new Map()
+let thumbnailRevision = 0
 const thumbLimit = 220
 
 function requestThumbnail(id, inspector) {
@@ -59,7 +60,8 @@ function requestThumbnail(id, inspector) {
 }
 
 function receiveThumbnails(batch) {
-  for (const { id, data } of batch) {
+  for (const { id, data, revision } of batch) {
+    if (revision !== thumbnailRevision) continue
     pendingThumbnails.delete(id)
     if (!data) continue
     thumbnailCache.delete(id)
@@ -74,7 +76,7 @@ function receiveThumbnails(batch) {
   }
 }
 
-function useThumbnail(id, inspector = false) {
+function useThumbnail(id, inspector = false, revision = thumbnailRevision) {
   const subscribe = useCallback(listener => {
     if (!id) return () => {}
     const listeners = thumbnailListeners.get(id) ?? new Set()
@@ -89,7 +91,7 @@ function useThumbnail(id, inspector = false) {
   const image = useSyncExternalStore(subscribe, getSnapshot)
   useEffect(() => {
     if (id) requestThumbnail(id, inspector)
-  }, [id, inspector])
+  }, [id, inspector, revision])
   return image
 }
 
@@ -331,6 +333,12 @@ function App() {
   useEffect(() => {
     window.pkdReceive = packet => {
       const next = packet.state ?? packet
+      if (next.thumbnailRevision != null && thumbnailRevision !== next.thumbnailRevision) {
+        thumbnailRevision = next.thumbnailRevision
+        thumbnailCache.clear()
+        pendingThumbnails.clear()
+        for (const listeners of thumbnailListeners.values()) listeners.forEach(notify => notify())
+      }
       document.documentElement.dataset.theme = next.dark ? "dark" : "light"
       document.documentElement.dataset.reducedMotion = String(!!next.reducedMotion)
       document.documentElement.dataset.accent = next.accent || "system"
@@ -359,7 +367,7 @@ function App() {
   }, [])
 
   const focusedID = state.route === "library" && (state.inspector || state.compactDetail) ? state.focused?.id : null
-  const focusedThumbnail = useThumbnail(focusedID, true)
+  const focusedThumbnail = useThumbnail(focusedID, true, state.thumbnailRevision)
   const searchLayers = useMemo(() => [{
     value: "wallpapers",
     label: "壁纸",
@@ -436,7 +444,7 @@ function App() {
           <span>{state.hiddenSelection} 项已选壁纸不在当前列表</span>
           <GlassButton size="sm" className="compact-pill" onClick={() => send("clearHiddenSelection")}>清除隐藏选择</GlassButton>
         </div>}
-        {state.items.length ? <WallpaperGrid items={state.items} selected={state.selected} multiSelecting={state.multiSelecting}
+        {state.items.length ? <WallpaperGrid key={state.thumbnailRevision} items={state.items} selected={state.selected} multiSelecting={state.multiSelecting}
           compact={state.compactGrid} showThumbnails={state.showThumbnails} onContext={setContext}/> : <p className="empty-library">{!ready ? "正在打开素材库…" : state.query ? "没有匹配的壁纸" : "这里还没有壁纸"}</p>}
       </section>
       <ExportBar state={state}/>

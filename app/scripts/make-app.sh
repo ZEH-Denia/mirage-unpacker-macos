@@ -5,12 +5,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"      # app/
 REPO="$(dirname "$ROOT")"                      # 仓库根
 APP="$ROOT/dist/PKD.app"
+mkdir -p "$ROOT/dist"
+# 先让旧构建凭据失效，保留上一个通过验证的安装包。
+: > "$ROOT/dist/.pkd-receipt"
 WINDOW_ASSETS="$ROOT/.build/pkd-reference-preview/ReferencePreview"
 TAG_VERSION="$(git -C "$REPO" describe --tags --exact-match HEAD 2>/dev/null || true)"
 TAG_VERSION="${TAG_VERSION#v}"
 VERSION="${PKD_VERSION:-${TAG_VERSION:-$(tr -d '\n' < "$REPO/VERSION")}}"
 BUILD="${PKD_BUILD:-$VERSION}"
 
+if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then echo "版本不正确" >&2; exit 1; fi
 if ! [[ "$BUILD" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   echo "CFBundleVersion 必须是 1 到 3 段的数字版本，当前值：$BUILD" >&2
   exit 1
@@ -85,10 +89,16 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 echo "==> 签名（分层，不用 --deep）"
-codesign --force --sign - --identifier com.zeh.pkd.repkg "$APP/Contents/MacOS/repkg"
-codesign --force --sign - --identifier com.zeh.pkd "$APP/Contents/MacOS/PKD"
-codesign --force --sign - --identifier com.zeh.pkd "$APP"
 xattr -cr "$APP" || true
+SIGN=(--force --sign "${PKD_SIGN_IDENTITY:--}")
+ENGINE_FLAGS=()
+if [[ -n "${PKD_SIGN_IDENTITY:-}" && "${PKD_SIGN_IDENTITY:-}" != - ]]; then
+  SIGN+=(--timestamp --options runtime)
+  ENGINE_FLAGS+=(--entitlements "$ROOT/Resources/repkg.entitlements")
+fi
+codesign "${SIGN[@]}" ${ENGINE_FLAGS[@]+"${ENGINE_FLAGS[@]}"} --identifier com.zeh.pkd.repkg "$APP/Contents/MacOS/repkg"
+codesign "${SIGN[@]}" --identifier com.zeh.pkd "$APP/Contents/MacOS/PKD"
+codesign "${SIGN[@]}" --identifier com.zeh.pkd "$APP"
 
 echo "==> 验证"
 codesign --verify --deep --strict "$APP"
@@ -97,5 +107,6 @@ otool -L "$APP/Contents/MacOS/PKD" | rg -q 'Sparkle.framework/Versions/.*/Sparkl
   echo "PKD 可执行文件未链接到内嵌的 Sparkle.framework" >&2
   exit 1
 }
+bash "$ROOT/scripts/check-bundle.sh" "$APP" "$VERSION" "$BUILD" record
 echo "✅ 产物：$APP"
 du -sh "$APP"

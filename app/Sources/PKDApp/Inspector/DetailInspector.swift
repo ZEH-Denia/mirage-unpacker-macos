@@ -61,7 +61,7 @@ struct DetailInspector: View {
                 .fill(.quaternary.opacity(0.25))
 
             if let url = item.previewURL {
-                AsyncPreview(url: url)
+                AsyncPreview(url: url).id(model.thumbnailRevision)
             } else {
                 VStack(spacing: PKD.Space.xxs) {
                     Image(systemName: "photo").font(.title2)
@@ -175,7 +175,7 @@ struct AsyncPreview: View {
                 guard let cg = ThumbnailLoader.thumbnail(for: url, maxPixel: 1024) else { return nil }
                 return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
             }.value
-            if let loaded { state.image = loaded }
+            if !Task.isCancelled { state.image = loaded }
         }
     }
 }

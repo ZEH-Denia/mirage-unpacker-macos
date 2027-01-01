@@ -357,7 +357,6 @@ struct RootView: View {
 extension AppModel {
     func exportConfirmationMessage(_ request: ConfirmRequest) -> String {
         let count = request.items.count
-        let estimate = ByteCountFormatter.string(fromByteCount: request.estimateBytes, countStyle: .file)
         let folder = request.imageOnly ? settings.imageExportRoot : settings.outputRoot
         var lines = [
             request.imageOnly ? "将从 \(count) 张壁纸保存图片。" : "将完整保存 \(count) 张壁纸的文件。",
@@ -365,14 +364,17 @@ extension AppModel {
         ]
         if request.imageOnly {
             lines.append("遇到同名图片时：\(settings.imageConflictPolicy.title)")
-        } else {
-            lines.append("预计占用 \(estimate)")
         }
 
-        if let available = request.availableBytes, available < request.estimateBytes {
+        for check in request.diskChecks {
+            let required = ByteCountFormatter.string(fromByteCount: check.required, countStyle: .file)
+            guard let available = check.available else {
+                lines.append("\(check.label)预计需要 \(required)，无法读取剩余空间。")
+                continue
+            }
             let remaining = ByteCountFormatter.string(fromByteCount: available, countStyle: .file)
-            let disk = request.imageOnly ? "临时磁盘" : "保存位置"
-            lines.append("\(disk)可能空间不足。需要约 \(estimate)，当前可用 \(remaining)。")
+            let warning = available < check.required ? "空间可能不足。" : ""
+            lines.append("\(check.label)预计需要 \(required)，可用 \(remaining)。\(warning)")
         }
         return lines.joined(separator: "\n")
     }
