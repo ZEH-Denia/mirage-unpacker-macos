@@ -10,12 +10,25 @@ public enum ThumbnailLoader {
     private static let cache = ThumbnailCache()
 
     public static func thumbnail(for url: URL, maxPixel: Int = 320) -> CGImage? {
-        let key = "\(url.path)|\(maxPixel)|\(modificationStamp(of: url))" as NSString
-        if let cached = cache.value(for: key) {
+        load(url, maxPixel: maxPixel, forGrid: false)
+    }
+
+    /// Grid cards can use a larger raster when the same window shrinks. Keep one
+    /// size per source instead of competing in the cache with every resize step.
+    /// The public bounded thumbnail API above still guarantees its upper limit.
+    public static func gridThumbnail(for url: URL, maxPixel: Int) -> CGImage? {
+        load(url, maxPixel: maxPixel, forGrid: true)
+    }
+
+    private static func load(_ url: URL, maxPixel: Int, forGrid: Bool) -> CGImage? {
+        guard maxPixel > 0, !Task.isCancelled else { return nil }
+        let sizeKey = forGrid ? "grid" : String(maxPixel)
+        let key = "\(url.path)|\(sizeKey)|\(modificationStamp(of: url))" as NSString
+        if let cached = cache.value(for: key, minimumRequest: maxPixel) {
             return cached
         }
 
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
             return nil
         }
 
@@ -26,11 +39,11 @@ public enum ThumbnailLoader {
             kCGImageSourceShouldCacheImmediately: true,
         ]
 
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard !Task.isCancelled, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return nil
         }
 
-        cache.store(image, for: key)
+        cache.store(image, for: key, requestedPixels: maxPixel)
         return image
     }
 
@@ -51,17 +64,22 @@ final class ThumbnailCache: @unchecked Sendable {
         cache.countLimit = 256
     }
 
-    func value(for key: NSString) -> CGImage? {
-        cache.object(forKey: key)?.image
+    func value(for key: NSString, minimumRequest: Int) -> CGImage? {
+        guard let box = cache.object(forKey: key), box.requestedPixels >= minimumRequest else { return nil }
+        return box.image
     }
 
-    func store(_ image: CGImage, for key: NSString) {
-        let cost = image.width * image.height * 4
-        cache.setObject(CGImageBox(image: image), forKey: key, cost: cost)
+    func store(_ image: CGImage, for key: NSString, requestedPixels: Int) {
+        let cost = image.bytesPerRow * image.height
+        cache.setObject(CGImageBox(image: image, requestedPixels: requestedPixels), forKey: key, cost: cost)
     }
 }
 
 final class CGImageBox {
     let image: CGImage
-    init(image: CGImage) { self.image = image }
+    let requestedPixels: Int
+    init(image: CGImage, requestedPixels: Int) {
+        self.image = image
+        self.requestedPixels = requestedPixels
+    }
 }

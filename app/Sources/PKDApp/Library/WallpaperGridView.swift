@@ -247,7 +247,7 @@ struct WallpaperGridView: View {
                       proxy: ScrollViewProxy) -> KeyPress.Result {
         guard key.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
         let items = model.filteredItems
-        guard let current = items.firstIndex(where: { $0.id == id }),
+        guard let current = model.visibleIndex(of: id),
               let destination = layout.destination(from: current, count: items.count, key: key.key) else {
             return .ignored
         }
@@ -261,8 +261,7 @@ struct WallpaperGridView: View {
 
     @ViewBuilder
     private var notices: some View {
-        let hidden = model.selection.isEmpty ? 0 :
-            model.selection.subtracting(model.filteredItems.map(\.id)).count
+        let hidden = model.hiddenSelectionCount
         if model.offlineLibraryCount > 0 {
             notice("\(model.offlineLibraryCount) 个位置未载入", action: "管理素材库", perform: model.openLibraryManagement)
         }

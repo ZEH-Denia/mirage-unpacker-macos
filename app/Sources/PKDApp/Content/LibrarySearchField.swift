@@ -41,10 +41,14 @@ private struct MacSearchField: NSViewRepresentable {
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSSearchField, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true else { return }
-            text.wrappedValue = field.stringValue
+            commit(field)
         }
 
-        @objc func commit(_ sender: NSSearchField) { text.wrappedValue = sender.stringValue }
+        @objc func commit(_ sender: NSSearchField) {
+            guard (sender.currentEditor() as? NSTextView)?.hasMarkedText() != true,
+                  text.wrappedValue != sender.stringValue else { return }
+            text.wrappedValue = sender.stringValue
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(text: $text, focusRequest: focusRequest) }

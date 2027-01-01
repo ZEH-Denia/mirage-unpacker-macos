@@ -75,9 +75,12 @@ final class AppModel: ObservableObject {
             filteredItemsCache = nil
             sortedLibraryItemsCache = nil
             libraryItemPositions = nil
+            subtitleCache.removeAll(keepingCapacity: true)
         }
     }
-    @Published var selection: Set<String> = []
+    @Published var selection: Set<String> = [] {
+        didSet { visibleSelectionCache = nil }
+    }
     @Published var searchFocusRequest: UInt64 = 0
     @Published var searchText: String = "" {
         didSet {
@@ -111,7 +114,14 @@ final class AppModel: ObservableObject {
     @Published var isScanning = false
     @Published private(set) var thumbnailRevision: UInt64 = 0
     private var scanRevision: UInt64 = 0
-    private var scanTask: Task<[LibraryCatalog.Section], Never>?
+    private struct ScanResult: Sendable {
+        let sections: [LibraryCatalog.Section]
+        let items: [WallpaperItem]
+        let sourceIDs: [String: String]
+        let sorted: [WallpaperItem]
+        let locale: Locale
+    }
+    private var scanTask: Task<ScanResult, Never>?
     private var displayedRoots: [URL] = []
     @Published private(set) var librarySections: [LibraryCatalog.Section] = []
     @Published private(set) var additionalLibraries: [URL] = []
@@ -229,7 +239,15 @@ final class AppModel: ObservableObject {
     /// 日志检查器的控制器放在这里，菜单栏「清空日志」才能拿到它
     let logController = LogController()
 
-    private var filteredItemsCache: [WallpaperItem]?
+    private var filteredItemsCache: [WallpaperItem]? {
+        didSet {
+            visiblePositions = nil
+            visibleSelectionCache = nil
+        }
+    }
+    private var visiblePositions: [String: Int]?
+    private var visibleSelectionCache: (visible: [WallpaperItem], exportable: [WallpaperItem])?
+    private var subtitleCache: [String: String] = [:]
     private var sortedLibraryItemsCache: (locale: Locale, items: [WallpaperItem])?
     private var libraryItemPositions: [String: Int]?
     private let packageInfoCache = PackageInfoCache(directory: DevelopmentEnvironment.root?.appendingPathComponent("Cache"))
@@ -564,6 +582,11 @@ final class AppModel: ObservableObject {
 
         let filter = self.filter
         let searchText = self.searchText
+        let onlyXRay = self.onlyXRay
+        let exportFilter = self.exportFilter
+        let exportedEntries = exportFilter == .any ? nil : history.entries
+        let favorites = filter == .favorites ? collections.favoriteIDs : nil
+        let visits = filter == .recent ? collections.visits : nil
         var candidates = filter == .recent ? items : sortedLibraryItems
         if let focus = libraryFocus { candidates = candidates.filter { sourceIDs[$0.id] == focus } }
         if let duplicateIDs { candidates = candidates.filter { duplicateIDs.contains($0.id) } }
@@ -581,20 +604,19 @@ final class AppModel: ObservableObject {
                 if !matches { return false }
             }
             if exportFilter != .any {
-                let exported = history.entry(for: item.id) != nil
+                let exported = exportedEntries?[item.id] != nil
                 if exported != (exportFilter == .exported) { return false }
             }
             switch filter {
             case .all: return true
-            case .favorites: return collections.favoriteIDs.contains(item.id)
-            case .recent: return collections.visits[item.id] != nil
+            case .favorites: return favorites?.contains(item.id) == true
+            case .recent: return visits?[item.id] != nil
             case .local: return item.id.hasPrefix("local-")
             }
         }
 
         let sorted: [WallpaperItem]
-        if filter == .recent {
-            let visits = collections.visits
+        if let visits {
             sorted = result.sorted {
                 let lhs = visits[$0.id] ?? .distantPast, rhs = visits[$1.id] ?? .distantPast
                 return lhs == rhs ? $0.id < $1.id : lhs > rhs
@@ -629,22 +651,50 @@ final class AppModel: ObservableObject {
         return libraryItemPositions?[id].map { items[$0] }
     }
 
+    // Share a single index across grid key events, range selection and the inspector.
+    // A filter or order change invalidates it, queue progress and hover do not.
+    func visibleIndex(of id: String) -> Int? {
+        if visiblePositions == nil {
+            visiblePositions = Dictionary(filteredItems.enumerated().lazy.map { ($0.element.id, $0.offset) },
+                                          uniquingKeysWith: { first, _ in first })
+        }
+        return visiblePositions?[id]
+    }
+
+    private var visibleSelection: (visible: [WallpaperItem], exportable: [WallpaperItem]) {
+        guard nav.isLibrary, !selection.isEmpty else { return ([], []) }
+        if let cache = visibleSelectionCache { return cache }
+        let rows = filteredItems
+        let matches: [WallpaperItem]
+        if selection.count <= 32 {
+            matches = selection.compactMap { visibleIndex(of: $0) }.sorted().map { rows[$0] }
+        } else {
+            let ids = selection
+            matches = rows.filter { ids.contains($0.id) }
+        }
+        let result = (matches, matches.filter(\.isExtractable))
+        visibleSelectionCache = result
+        return result
+    }
+
+    var hiddenSelectionCount: Int { selection.count - visibleSelection.visible.count }
+
     func clearHiddenSelection() {
-        selection.formIntersection(filteredItems.map(\.id))
+        selection = Set(visibleSelection.visible.map(\.id))
         if let anchor = selectionAnchor, !selection.contains(anchor) {
             selectionAnchor = selection.count == 1 ? selection.first : nil
         }
     }
 
     var visibleExportSelection: [WallpaperItem] {
-        guard nav.isLibrary, !selection.isEmpty else { return [] }
-        return filteredItems.filter { $0.isExtractable && selection.contains($0.id) }
+        visibleSelection.exportable
     }
 
     /// Count exactly what an export click can enqueue. Changing the content,
     /// quality or destination creates a distinct request.
     func unscheduled(_ items: [WallpaperItem], content: SceneImageContent) -> [WallpaperItem] {
         guard !items.isEmpty else { return [] }
+        guard !queue.jobs.isEmpty else { return items }
         let root = settings.imageExportRoot.standardizedFileURL
         var pending = Set<URL>()
         for job in queue.jobs where !job.state.isTerminal &&
@@ -685,13 +735,8 @@ final class AppModel: ObservableObject {
     }
 
     var focusedItem: WallpaperItem? {
-        guard nav.isLibrary, !selection.isEmpty else { return nil }
-        var match: WallpaperItem?
-        for item in filteredItems where selection.contains(item.id) {
-            if match != nil { return nil }
-            match = item
-        }
-        return match
+        let selected = visibleSelection.visible
+        return selected.count == 1 ? selected[0] : nil
     }
 
     /// 「队列」页签角标：未结束的任务数（排队中 + 进行中）
@@ -713,9 +758,9 @@ final class AppModel: ObservableObject {
 
     func selectWallpaper(_ id: String, extend: Bool, range: Bool, fromGrid: Bool) {
         let results = filteredItems
-        guard let to = results.firstIndex(where: { $0.id == id }) else { return }
+        guard let to = visibleIndex(of: id) else { return }
         if !extend, range, let anchor = selectionAnchor,
-           let from = results.firstIndex(where: { $0.id == anchor }) {
+           let from = visibleIndex(of: anchor) {
             selection = Set(results[min(from, to)...max(from, to)].map(\.id))
             return
         }
@@ -824,9 +869,16 @@ final class AppModel: ObservableObject {
     // MARK: - 素材库
 
     func itemSubtitle(_ item: WallpaperItem) -> String {
-        guard librarySections.count > 1, let source = sourceIDs[item.id],
-              let section = librarySections.first(where: { $0.id == source }) else { return item.sizeText }
-        return "\(section.title) · \(item.sizeText)"
+        if let text = subtitleCache[item.id] { return text }
+        let text: String
+        if librarySections.count > 1, let source = sourceIDs[item.id],
+           let section = librarySections.first(where: { $0.id == source }) {
+            text = "\(section.title) · \(item.sizeText)"
+        } else {
+            text = item.sizeText
+        }
+        subtitleCache[item.id] = text
+        return text
     }
 
     var xrayNotice: String? {
@@ -962,7 +1014,7 @@ final class AppModel: ObservableObject {
         guard let item = previewItem else { return }
         previewItem = nil
         previewOrder.removeAll()
-        if selection.count <= 1, filteredItems.contains(where: { $0.id == item.id }) {
+        if selection.count <= 1, visibleIndex(of: item.id) != nil {
             selection = [item.id]
             selectionAnchor = item.id
         }
@@ -982,6 +1034,20 @@ final class AppModel: ObservableObject {
             queue.cleanStaticLayers = next.cleanStaticLayers
             if case .rules = studioPanel { studioPanel = nil }
         } catch { preferencesError = "无法写入导出设置，原文件已保留。" }
+    }
+
+    /// Importer paths are already canonical. Resolve scanned paths in one background pass,
+    /// including for libraries on removable volumes.
+    private nonisolated static func packageIDs(for rows: [WallpaperItem]) async -> [String: String] {
+        await Task.detached(priority: .utility) {
+            var ids: [String: String] = [:]
+            for row in rows {
+                if let pkg = row.pkgURL {
+                    ids[pkg.standardizedFileURL.resolvingSymlinksInPath().path] = row.id
+                }
+            }
+            return ids
+        }.value
     }
 
     func refresh() {
@@ -1005,33 +1071,43 @@ final class AppModel: ObservableObject {
             pendingConfirm = nil
             displayedRoots = roots
         }
+        let order = sort
         let worker = Task.detached(priority: .userInitiated) {
-            LibraryCatalog.scan(roots: roots, scoped: scoped)
+            let sections = LibraryCatalog.scan(roots: roots, scoped: scoped)
+            let locale = Locale.current
+            var sources: [String: String] = [:]
+            var scanned: [WallpaperItem] = []
+            for section in sections {
+                let id = section.id
+                scanned.append(contentsOf: section.items)
+                for item in section.items { sources[item.id] = id }
+            }
+            let sorted = Task.isCancelled ? [] : order.apply(to: scanned)
+            return ScanResult(sections: sections, items: scanned, sourceIDs: sources, sorted: sorted, locale: locale)
         }
         scanTask = worker
         Task { [weak self] in
-            let sections = await worker.value
+            let scan = await worker.value
             guard let self, self.scanRevision == revision, !worker.isCancelled else { return }
-            self.scanTask = nil
-            self.librarySections = sections
-            self.sourceIDs = Dictionary(uniqueKeysWithValues: sections.flatMap { section in
-                section.items.map { ($0.id, section.id) }
-            })
-            let scanned = sections.flatMap(\.items)
-            self.thumbnailRevision &+= 1
-            var combined = scanned
+            var combined = scan.items
             if !self.importedItems.isEmpty {
-                let scannedPaths = Set(scanned.compactMap { $0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path })
-                combined += self.importedItems.filter {
-                    !scannedPaths.contains($0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path ?? "")
-                }
+                let ids = await Self.packageIDs(for: scan.items)
+                guard self.scanRevision == revision, !worker.isCancelled else { return }
+                combined += self.importedItems.filter { ids[$0.pkgURL?.path ?? ""] == nil }
             }
+            self.scanTask = nil
+            self.librarySections = scan.sections
+            self.sourceIDs = scan.sourceIDs
+            self.thumbnailRevision &+= 1
             self.prefetchTask?.cancel()
             for task in self.infoLoadTasks.values { task.cancel() }
             self.infoLoadTasks.removeAll()
             self.loadingInfo.removeAll()
             self.infoCache.removeAll()
             self.items = combined
+            if self.sort == order && combined.count == scan.items.count {
+                self.sortedLibraryItemsCache = (scan.locale, scan.sorted)
+            }
             self.isScanning = false
             let scannedIDs = Set(combined.map(\.id))
             self.selection = self.selection.filter { scannedIDs.contains($0) }
@@ -1064,6 +1140,11 @@ final class AppModel: ObservableObject {
 
         prefetchTask = Task { [weak self] in
             for item in targets {
+                // Allow the interactive preview to start without launching another
+                // engine process to inspect an unrelated background package.
+                while self?.previewItem != nil {
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                }
                 guard !Task.isCancelled, let self else { return }
                 guard let pkg = item.pkgURL else { continue }
                 self.loadInfo(for: item)
@@ -1323,18 +1404,33 @@ final class AppModel: ObservableObject {
         Task {
             let result = await Task.detached(priority: .userInitiated) { WallpaperImporter.resolve(urls) }.value
             var selected: Set<String> = []
+            var added: [WallpaperItem] = []
+            // A scan may have replaced the catalog while resolving the incoming packages.
+            var ids: [String: String] = [:]
+            if !result.items.isEmpty {
+                var revision: UInt64
+                repeat {
+                    revision = thumbnailRevision
+                    ids = await Self.packageIDs(for: items)
+                } while revision != thumbnailRevision
+                let liveIDs = Set(items.map(\.id))
+                ids = ids.filter { liveIDs.contains($0.value) }
+            }
             for item in result.items {
                 if let root = DevelopmentEnvironment.root?.resolvingSymlinksInPath(), item.pkgURL?.path.hasPrefix(root.path + "/") != true {
                     alertMessage = "开发副本不能导入指向占位目录以外的包。"
                     continue
                 }
-                if let existing = items.first(where: { $0.pkgURL?.standardizedFileURL.resolvingSymlinksInPath().path == item.pkgURL?.path }) {
-                    selected.insert(existing.id)
+                if let existing = ids[item.pkgURL?.path ?? ""] {
+                    selected.insert(existing)
                 } else {
-                    importedItems.append(item)
-                    items.append(item)
+                    added.append(item)
                     selected.insert(item.id)
                 }
+            }
+            if !added.isEmpty {
+                importedItems += added
+                items += added
             }
             isImporting = false
             if !selected.isEmpty {

@@ -32,6 +32,7 @@ struct WallpaperCard: View {
     @State private var hovering = false
     @State private var image: CGImage?
     @State private var loading = false
+    @State private var loadedRequest: ImageRequest?
 
     private struct ImageRequest: Equatable {
         let source: URL?
@@ -73,6 +74,7 @@ struct WallpaperCard: View {
             // LazyVGrid may retain state well beyond the viewport. Let the
             // shared thumbnail cache decide which decoded images to retain.
             image = nil
+            loadedRequest = nil
             hovering = false
         }
     }
@@ -289,15 +291,27 @@ struct WallpaperCard: View {
     }
 
     private func loadThumbnail() async {
+        guard !Task.isCancelled else { return }
         guard showThumbnail, let url = item.previewURL else {
             image = nil
+            loadedRequest = nil
             loading = false
             return
         }
-        loading = true
-        let decoded = await ThumbnailLane.loaders[item.id.hashValue & 1].decode(url, width: maxPixel)
+        if let loadedRequest, loadedRequest.source == url,
+           loadedRequest.revision == revision, image != nil {
+            guard loadedRequest.pixels < maxPixel else { return }
+            // Keep drawing during a pinch or live resize. Only the latest larger
+            // request needs a fresh decode. Initial loads never wait on this delay.
+            do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
+        } else {
+            if loadedRequest?.source != url { image = nil }
+            if image == nil { loading = true }
+        }
+        let decoded = await ThumbnailLane.loaders[url.hashValue & 1].decode(url, width: maxPixel)
         guard !Task.isCancelled else { return }
-        loading = false
+        loadedRequest = ImageRequest(source: url, pixels: maxPixel, revision: revision)
+        if loading { loading = false }
         if appearance.reducesMotion(system: reduceMotion) || image != nil {
             image = decoded
         } else {
@@ -312,6 +326,6 @@ private actor ThumbnailLane {
 
     func decode(_ url: URL, width: Int) -> CGImage? {
         guard !Task.isCancelled else { return nil }
-        return autoreleasepool { ThumbnailLoader.thumbnail(for: url, maxPixel: width) }
+        return autoreleasepool { ThumbnailLoader.gridThumbnail(for: url, maxPixel: width) }
     }
 }
