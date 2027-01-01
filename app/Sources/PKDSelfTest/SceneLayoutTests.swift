@@ -94,5 +94,42 @@ func runSceneLayoutTests() throws {
     shifted["origin"] = "320 130 0"
     let (offset, _) = try render([shifted,square])
     try check(offset.clampedEdges==0,"preserve intentional margins")
+    // Quickly reducing a texture before looking for 512-pixel seams loses the
+    // evidence. Re-render the same plate at the quick setting and compare the
+    // decoded unaffected rows (not just output dimensions).
+    let wide = 2560, tall = 640
+    guard let ctx = CGContext(data:nil,width:wide,height:tall,bitsPerComponent:8,
+                              bytesPerRow:wide*4,space:CGColorSpace(name:CGColorSpace.sRGB)!,bitmapInfo:rgba),
+          let buf = ctx.data?.assumingMemoryBound(to:UInt8.self) else { throw CocoaError(.fileWriteUnknown) }
+    for y in 0..<tall {
+        let alpha = min(255,y/2+24)
+        for x in 0..<wide {
+            let p = 4*(y*wide+x)
+            buf[p] = UInt8(alpha*4/5)
+            buf[p+1] = UInt8(alpha)
+            buf[p+2] = y>=320 && (x/512)%2 == 1 ? 0 : UInt8(alpha*3/10)
+            buf[p+3] = UInt8(alpha)
+        }
+    }
+    let dst = CGImageDestinationCreateWithURL(texture as CFURL,"public.png" as CFString,1,nil)!
+    CGImageDestinationAddImage(dst,ctx.makeImage()!,nil)
+    try check(CGImageDestinationFinalize(dst), "wide gradient")
+    let plate: [String:Any] = ["image":"plate.json","origin":"1280 320 0","size":"2560 640",
+                                "parallaxDepth":"1 1","clampuvs":true]
+    try write("scene.json",["general":["orthogonalprojection":["width":wide,"height":tall]],"objects":[plate]])
+    func quick(_ clean: Bool) throws -> [UInt8] {
+        let outcome = try ExperimentalPuppetPreview.renderDetailed(in:root, quality:.quick,cleanStaticLayers:clean)
+        try check(outcome.report.repairedGradients == (clean ? 1 : 0), "native gradient detection for quick mode")
+        let output = root.appendingPathComponent(ExperimentalPuppetPreview.outputName)
+        guard let src = CGImageSourceCreateWithURL(output as CFURL,nil), let im = CGImageSourceCreateImageAtIndex(src,0,nil),
+              im.width == 1600, im.height == 400, let rgb = CGColorSpace(name:CGColorSpace.sRGB),
+              let dest = CGContext(data:nil,width:1600,height:400,bitsPerComponent:8,bytesPerRow:6400,space:rgb,bitmapInfo:rgba)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        dest.draw(im,in:CGRect(x:0,y:0,width:1600,height:400))
+        return Array(UnsafeBufferPointer(start:dest.data!.assumingMemoryBound(to:UInt8.self),count:6400*400))
+    }
+    let q0 = try quick(false), q1 = try quick(true)
+    try check(q0.prefix(6400*195) == q1.prefix(6400*195), "untouched rows must keep ImageIO interpolation")
+    try check(q0[360*6400+480*4+2] == 0 && q1[360*6400+480*4+2] > 60, "correct channel at reduced size")
     print("✅ 渐变、锚点、媒体与边界通过（\(count) 项断言）")
 }

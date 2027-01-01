@@ -99,7 +99,7 @@ run_stage "缺少布局时的拼图" "" "$LOG_DIR/tile-stitch.log" "$SELFTEST" -
 run_stage "预览自动对比" "" "$LOG_DIR/compare-preview.log" "$SELFTEST" --compare-preview
 run_stage "材质与遮罩" "" "$LOG_DIR/static-material.log" "$SELFTEST" --static-material
 run_stage "视频与动画首帧" "" "$LOG_DIR/texture-frames.log" "$SELFTEST" --texture-frames
-run_stage "渐变、锚点、媒体与边界" 14 "$LOG_DIR/scene-layout.log" "$SELFTEST" --scene-layout
+run_stage "渐变、锚点、媒体与边界" 19 "$LOG_DIR/scene-layout.log" "$SELFTEST" --scene-layout
 run_stage "多素材库与文件去重" 11 "$LOG_DIR/catalog.log" "$SELFTEST" --catalog
 run_stage "素材库身份与历史" "" "$LOG_DIR/library-identity.log" "$SELFTEST" --library-identity
 UNIT_LOG="$LOG_DIR/unit.log"

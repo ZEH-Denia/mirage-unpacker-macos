@@ -345,6 +345,7 @@ public enum ExperimentalPuppetPreview {
                     var tinted: CGImage?
                     if let texture = layer.texture {
                         var image: CGImage
+                        var nativeRamp: CGImage?
                         if animated.contains(texture.pathExtension.lowercased()) {
                             if let frame = frameCache[texture] { image = frame }
                             else {
@@ -368,9 +369,10 @@ public enum ExperimentalPuppetPreview {
                             let decoded: CGImage?
                             // Downsampling merges broken tile edges. Verify candidate gradients
                             // at native resolution first, keeping the fast path for other images.
-                            let inspectGradient = cleanStaticLayers && iw >= 2*ih && iw*ih <= 16_777_216 &&
+                            let inspectGradient = cleanStaticLayers && iw % 128 == 0 && iw >= 2*ih && iw*ih <= 16_777_216 &&
                                 layer.object["clampuvs"] as? Bool == true && layer.object["parallaxDepth"] != nil
-                            if quality == .quick && max(iw, ih) > 2048 && layer.model == nil && !inspectGradient {
+                            if quality == .quick && max(iw, ih) > 2048 && layer.model == nil {
+                                if inspectGradient { nativeRamp = CGImageSourceCreateImageAtIndex(source, 0, nil) }
                                 let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
                                                kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary
                                 decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
@@ -384,7 +386,7 @@ public enum ExperimentalPuppetPreview {
                             image = try mask.apply(to: image, from: file)
                         } else if cleanStaticLayers && layer.model == nil && layer.blend == .normal &&
                                     (firstBand || gradientCandidates.contains(texture)) {
-                            if let corrected = try GradientRepair.corrected(image) {
+                            if let corrected = try GradientRepair.corrected(nativeRamp ?? image, on: nativeRamp == nil ? nil : image) {
                                 image = corrected
                                 if firstBand {
                                     gradientCandidates.insert(texture)
