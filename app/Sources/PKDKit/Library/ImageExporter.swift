@@ -1,6 +1,6 @@
 import Foundation
 
-public enum SceneImageContent: String, CaseIterable, Sendable {
+public enum SceneImageContent: String, CaseIterable, Sendable, Codable {
     case complete, parts, both
 
     public var title: String {
@@ -20,7 +20,7 @@ public enum SceneImageContent: String, CaseIterable, Sendable {
     }
 }
 
-public enum ImageConflictPolicy: String, CaseIterable, Sendable {
+public enum ImageConflictPolicy: String, CaseIterable, Sendable, Codable {
     case keepBoth, skip, overwrite
     public var title: String {
         switch self {
@@ -40,13 +40,16 @@ public struct ImageExportResult: Sendable, Equatable {
     public var failures: [String] = []
     public var skippedFiles: [String] = []
 
+    public internal(set) var filteredCount = 0
+    public internal(set) var duplicateCount = 0
     public var isEmpty: Bool { files.isEmpty && skippedFiles.isEmpty }
 
     public var summary: String {
-        guard !isEmpty else { return "未找到可导出的图片" }
         var parts = files.isEmpty ? [] : [files.joined(separator: "、")]
         if !skippedFiles.isEmpty { parts.append("跳过 \(skippedFiles.count) 张已有图片") }
-        return parts.joined(separator: "；")
+        if filteredCount > 0 { parts.append("筛除 \(filteredCount) 张") }
+        if duplicateCount > 0 { parts.append("去重 \(duplicateCount) 张") }
+        return parts.isEmpty ? "未找到可导出的图片" : parts.joined(separator: "；")
     }
 }
 
@@ -72,15 +75,18 @@ public enum ImageExporter {
                               sceneImageContent: SceneImageContent = .both,
                               sceneImage: URL? = nil,
                               sceneImageTitle: String? = nil,
+                              rules: BatchRules = BatchRules(),
                               fileManager: FileManager = .default) -> ImageExportResult {
         let prepared = prepare(from: workDirectory, xray: xray, sceneImageContent: sceneImageContent,
-                               sceneImage: sceneImage, sceneImageTitle: sceneImageTitle, fileManager: fileManager)
-        return write(prepared, to: root, folderName: folderName, conflictPolicy: conflictPolicy, fileManager: fileManager)
+                               sceneImage: sceneImage, sceneImageTitle: sceneImageTitle, rules: rules, fileManager: fileManager)
+        return write(prepared, to: root, folderName: folderName, conflictPolicy: conflictPolicy, fileManager: fileManager,
+                     deduplication: rules.deduplicate ? BatchOutputs() : nil)
     }
 
     struct PreparedExport: Sendable {
         fileprivate var sources: [Source]
         fileprivate var failures: [String]
+        fileprivate var filteredCount: Int
     }
 
     static func prepare(from workDirectory: URL,
@@ -88,6 +94,7 @@ public enum ImageExporter {
                         sceneImageContent: SceneImageContent,
                         sceneImage: URL?,
                         sceneImageTitle: String?,
+                        rules: BatchRules = BatchRules(),
                         fileManager: FileManager = .default,
                         isCancelled: () -> Bool = { false }) -> PreparedExport {
         var sources: [Source] = []
@@ -102,7 +109,32 @@ public enum ImageExporter {
             sources += collectSources(in: workDirectory, xray: xray, fileManager: fileManager,
                                       failures: &failures, isCancelled: isCancelled)
         }
-        return PreparedExport(sources: sources, failures: failures)
+        var filteredCount = 0
+        if rules.only4K || rules.largestOnly || rules.excludeAuxiliary {
+            var retained: [Source] = []
+            var largest: Int64 = 0
+            for source in sources {
+                if isCancelled() { break }
+                do {
+                    guard let area = try rules.areaIfIncluded(source.url, isComposite: source.isScenePreview) else {
+                        filteredCount += 1
+                        continue
+                    }
+                    if rules.largestOnly {
+                        // 同尺寸时保留原排序靠前的图，合成整图排在散件之前。
+                        if area <= largest { filteredCount += 1; continue }
+                        largest = area
+                        filteredCount += retained.count
+                        retained.removeAll(keepingCapacity: true)
+                    }
+                    retained.append(source)
+                } catch {
+                    failures.append("无法读取图片尺寸：\(source.url.lastPathComponent)")
+                }
+            }
+            sources = retained
+        }
+        return PreparedExport(sources: sources, failures: failures, filteredCount: filteredCount)
     }
 
     static func write(_ prepared: PreparedExport,
@@ -111,20 +143,16 @@ public enum ImageExporter {
                       conflictPolicy: ImageConflictPolicy,
                       fileManager: FileManager = .default,
                       previousNames: Set<String> = [],
+                      resumed: Bool = false,
+                      deduplication: BatchOutputs? = nil,
                       isCancelled: () -> Bool = { false }) -> ImageExportResult {
         let directory = root.appendingPathComponent(folderName, isDirectory: true)
         var result = ImageExportResult(directory: directory, failures: prepared.failures)
+        result.filteredCount = prepared.filteredCount
         guard !isCancelled(), !prepared.sources.isEmpty else { return result }
 
-        do {
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
-        } catch {
-            result.failures.append("无法创建导出目录：\(error.localizedDescription)")
-            return result
-        }
-
-        let caseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
-            .volumeSupportsCaseSensitiveNames ?? false
+        var created = false
+        var caseSensitive = false
         let foldingLocale = Locale(identifier: "en_US_POSIX")
         func reservationKey(_ name: String) -> String {
             caseSensitive ? name : name.folding(options: .caseInsensitive, locale: foldingLocale)
@@ -136,7 +164,7 @@ public enum ImageExporter {
         func conflictsOnDisk(_ name: String, for source: Source) -> Bool {
             let target = directory.appendingPathComponent(name)
             guard let attributes = try? fileManager.attributesOfItem(atPath: target.path) else { return false }
-            if previousNames.contains(name),
+            if resumed || previousNames.contains(name),
                attributes[.type] as? FileAttributeType == .typeRegular,
                ExportedImage.scenePreviewStatus(at: target) == source.isScenePreview,
                fileManager.contentsEqual(atPath: source.url.path, andPath: target.path) {
@@ -150,6 +178,41 @@ public enum ImageExporter {
         }
         for source in prepared.sources {
             if isCancelled() { break }
+            var digest: String?
+            if let deduplication {
+                do {
+                    let key = try BatchOutputs.digest(source.url, isCancelled: isCancelled)
+                    if let existing = deduplication.matchingFile(for: source.url, digest: key) {
+                        if existing.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path,
+                           previousNames.contains(existing.lastPathComponent) || resumed,
+                           !reservedNames.contains(reservationKey(existing.lastPathComponent)) {
+                            reservedNames.insert(reservationKey(existing.lastPathComponent))
+                            result.skippedFiles.append(existing.lastPathComponent)
+                        } else {
+                            result.duplicateCount += 1
+                        }
+                        continue
+                    }
+                    digest = key
+                } catch is CancellationError {
+                    break
+                } catch {
+                    result.failures.append("无法校验图片内容：\(source.url.lastPathComponent)")
+                    continue
+                }
+            }
+            // 筛选后没有产物的任务不创建空目录。
+            if !created {
+                do {
+                    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                    created = true
+                    caseSensitive = (try? directory.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey]))?
+                        .volumeSupportsCaseSensitiveNames ?? false
+                } catch {
+                    result.failures.append("无法创建导出目录：\(error.localizedDescription)")
+                    return result
+                }
+            }
             reused = false
             let ext = source.url.pathExtension.lowercased()
             let baseName = "\(source.role).\(ext)"
@@ -179,6 +242,7 @@ public enum ImageExporter {
             }
             reservedNames.insert(reservationKey(fileName))
             if reused {
+                if let digest { deduplication?.record(directory.appendingPathComponent(fileName), digest: digest) }
                 result.skippedFiles.append(fileName)
                 continue
             }
@@ -190,6 +254,9 @@ public enum ImageExporter {
                     continue
                 }
                 if conflictPolicy == .skip {
+                    if let digest, fileManager.contentsEqual(atPath: source.url.path, andPath: target.path) {
+                        deduplication?.record(target, digest: digest)
+                    }
                     result.skippedFiles.append(fileName)
                     continue
                 }
@@ -230,6 +297,7 @@ public enum ImageExporter {
                 try fileManager.moveItem(at: staging, to: target)
                 if let backup { try? fileManager.removeItem(at: backup) }
                 result.files.append(target.lastPathComponent)
+                if let digest { deduplication?.record(target, digest: digest) }
             } catch {
                 result.failures.append("无法写入 \(target.lastPathComponent)：\(error.localizedDescription)")
                 if let backup {

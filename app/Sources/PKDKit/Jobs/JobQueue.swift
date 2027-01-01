@@ -7,6 +7,17 @@ public final class JobQueue: ObservableObject {
     @Published public private(set) var jobs: [ExtractJob] = []
     @Published public private(set) var activeCount = 0
 
+    public var batchRules = BatchRules()
+    public var sceneQuality: SceneRenderQuality = .high
+    @Published public private(set) var isPaused = false
+    @Published public private(set) var recoveryCount = 0
+    @Published public private(set) var recoveryError: String?
+    private var interrupted = QueueCheckpoint()
+    private var writer: CheckpointWriter?
+    private var activeBatches: Set<UUID> = []
+    private var changingMany = false
+    private var terminating = false
+
     public var concurrency: Int = 1 {
         didSet {
             if concurrency < 1 { concurrency = 1 }
@@ -28,7 +39,7 @@ public final class JobQueue: ObservableObject {
     private var xrayTasks: [UUID: Task<XRayLabelSummary, Never>] = [:]
     private var imageWriteTasks: [UUID: Task<ImageExportResult, Never>] = [:]
     private var ticker: Timer?
-    private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded(originalImage: URL?), failed(String) }
+    private enum PreviewResult { case rendered(ScenePreviewReport), notNeeded(originalImage: URL?, report: ScenePreviewReport), failed(String) }
     private var previewTasks: [UUID: Task<PreviewResult, Never>] = [:]
     private var imagePreparationTasks: [UUID: Task<ImageExporter.PreparedExport, Never>] = [:]
 
@@ -42,6 +53,90 @@ public final class JobQueue: ObservableObject {
         TemporaryOutputs.root(base: temporaryBase ?? FileManager.default.temporaryDirectory)
     }
 
+    // MARK: - 任务级暂停和恢复
+
+    public func pause() {
+        isPaused = true
+        flushRecovery()
+    }
+
+    public func resume() {
+        isPaused = false
+        pump()
+        saveRecovery()
+    }
+
+    /// 读取不代表授权执行。只有用户显式恢复后才提交到当前队列。
+    public func configureRecovery(at file: URL) {
+        guard writer == nil else { return }
+        do {
+            if FileManager.default.fileExists(atPath: file.path) {
+                let saved = try JSONDecoder().decode(QueueCheckpoint.self, from: Data(contentsOf: file))
+                guard saved.version == 1 else { throw CocoaError(.fileReadUnknown) }
+                interrupted = saved
+                recoveryCount = saved.entries.count
+            }
+            writer = CheckpointWriter(file: file)
+        } catch {
+            // 保留无法识别的旧记录，不用新任务覆盖。
+            recoveryError = "无法读取队列进度，原文件已保留：\(error.localizedDescription)"
+        }
+    }
+
+    public func restoreInterrupted() {
+        guard !interrupted.entries.isEmpty else { return }
+        var remaining = QueueCheckpoint()
+        var groups: [UUID: BatchOutputs] = [:]
+        for job in jobs {
+            if let group = job.batchOutputs { groups[group.id] = group }
+        }
+        for entry in interrupted.entries {
+            var group: BatchOutputs?
+            if let id = entry.batchID {
+                group = groups[id] ?? BatchOutputs(id: id, paths: interrupted.outputIndex[id.uuidString] ?? [:])
+                groups[id] = group
+            }
+            if let job = entry.restore(outputs: group) {
+                jobs.append(job)
+            } else {
+                remaining.entries.append(entry)
+                if let group { remaining.outputIndex[group.id.uuidString] = group.snapshot }
+            }
+        }
+        interrupted = remaining
+        recoveryCount = remaining.entries.count
+        recoveryError = recoveryCount == 0 ? nil : "\(recoveryCount) 个任务的原文件已改变或目录不可用，接回原设备后可再次恢复。"
+        pump()
+        saveRecovery()
+    }
+
+    public func discardInterrupted() {
+        interrupted = QueueCheckpoint()
+        recoveryCount = 0
+        recoveryError = nil
+        flushRecovery()
+    }
+
+    public func flushRecovery() { saveRecovery(wait: true) }
+
+    private func saveRecovery(wait: Bool = false) {
+        guard let writer, !changingMany, !terminating else { return }
+        var snapshot = interrupted
+        for job in jobs {
+            snapshot.append(job)
+            if let batch = job.batchOutputs, snapshot.outputIndex[batch.id.uuidString] != nil {
+                snapshot.outputIndex[batch.id.uuidString] = batch.snapshot
+            }
+        }
+        writer.save(snapshot, wait: wait) { [weak self] issue in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let issue { self.recoveryError = issue }
+                else if self.recoveryError?.hasPrefix("无法保存队列进度") == true { self.recoveryError = nil }
+            }
+        }
+    }
+
     // MARK: - 队列操作
 
     @discardableResult
@@ -52,6 +147,7 @@ public final class JobQueue: ObservableObject {
         var created: [ExtractJob] = []
         let root = imageExportDestination ?? settings.outputRoot
         let canonicalRoot = root.standardizedFileURL.resolvingSymlinksInPath()
+        let batch = imageExportDestination != nil && batchRules.deduplicate ? BatchOutputs() : nil
 
         for item in items where item.isExtractable {
             guard let request = settings.makeRequest(for: item) else { continue }
@@ -62,6 +158,13 @@ public final class JobQueue: ObservableObject {
                 job.imageConflictPolicy = settings.imageConflictPolicy
                 job.sceneImageContent = sceneImageContent ?? settings.sceneImageContent
             }
+            job.sceneQuality = sceneQuality
+            job.batchRules = batchRules
+            job.batchOutputs = batch
+            job.canonicalRoot = canonicalRoot.path
+            if writer != nil {
+                job.packageModified = try? request.input.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            }
             job.capturedOutputRoot = root
             let folder = (job.imageExportDirectory ?? job.outputDirectory).lastPathComponent
             job.targetKey = canonicalRoot.appendingPathComponent(folder).path.lowercased()
@@ -70,12 +173,14 @@ public final class JobQueue: ObservableObject {
         }
 
         pump()
+        saveRecovery()
         return created
     }
 
     public func cancel(_ jobID: UUID) {
         guard let job = jobs.first(where: { $0.id == jobID }), job.state.canCancel else { return }
         objectWillChange.send()
+        defer { saveRecovery() }
         if job.state == .queued {
             job.state = .cancelled
             job.endedAt = Date()
@@ -95,6 +200,11 @@ public final class JobQueue: ObservableObject {
     }
 
     public func cancelAll() {
+        changingMany = true
+        defer {
+            changingMany = false
+            saveRecovery()
+        }
         for job in jobs where !job.state.isTerminal {
             cancel(job.id)
         }
@@ -105,6 +215,8 @@ public final class JobQueue: ObservableObject {
         job.progress = ExtractProgress()
         job.progressBox.update(job.progress)
         job.report = nil
+        job.sceneReport = nil
+        job.automaticRetryCount = 0
         job.warnings = []
         job.xray = XRayLabelSummary()
         if let previous = job.exportedImages {
@@ -117,6 +229,7 @@ public final class JobQueue: ObservableObject {
         job.temporaryOutput = nil
         job.state = .queued
         pump()
+        saveRecovery()
     }
 
     private func prepareTemporaryOutput(for job: ExtractJob) {
@@ -130,6 +243,12 @@ public final class JobQueue: ObservableObject {
     }
 
     public func retryAllFailed() {
+        changingMany = true
+        defer {
+            changingMany = false
+            pump()
+            saveRecovery()
+        }
         for job in jobs {
             if case .failed = job.state { retry(job.id) }
         }
@@ -146,8 +265,13 @@ public final class JobQueue: ObservableObject {
     // MARK: - 调度
 
     private func pump() {
+        guard !changingMany, !isPaused, !terminating else { return }
         while activeCount < concurrency,
-              let next = jobs.first(where: { $0.state == .queued && !activeTargets.contains($0.targetKey) }) {
+              let next = jobs.first(where: { job in
+                  guard job.state == .queued && !activeTargets.contains(job.targetKey) else { return false }
+                  // 开启内容去重的批次按入队顺序写入，确保首份保存成功之后才跳过重复项。
+                  return job.batchOutputs.map { !activeBatches.contains($0.id) } ?? true
+              }) {
             run(next)
         }
     }
@@ -155,6 +279,7 @@ public final class JobQueue: ObservableObject {
     private func run(_ job: ExtractJob) {
         // 从归属快照到完成登记，全程独占同一目标；其他目录仍可并行。
         activeTargets.insert(job.targetKey)
+        if let batch = job.batchOutputs { activeBatches.insert(batch.id) }
         activeCount += 1
         if job.imageExportDestination != nil { prepareTemporaryOutput(for: job) }
         job.state = .inspecting
@@ -167,9 +292,11 @@ public final class JobQueue: ObservableObject {
             await self.execute(job)
             self.onFinished?(job)
             self.activeTargets.remove(job.targetKey)
+            if let batch = job.batchOutputs { self.activeBatches.remove(batch.id) }
             self.activeCount -= 1
             self.stopTickerIfIdle()
             self.pump()
+            self.saveRecovery()
         }
     }
 
@@ -281,7 +408,7 @@ public final class JobQueue: ObservableObject {
             let report = await session.extract(
                 extractionRequest,
                 expected: expected,
-                verifySkippedEntries: attempt > 0,
+                verifySkippedEntries: attempt > 0 || job.isResumed,
                 onEvent: { event in
                     logSink.append(jobID: jobID, text: JobQueue.describe(event), kind: JobQueue.kind(for: event))
                 },
@@ -296,10 +423,9 @@ public final class JobQueue: ObservableObject {
                 return
             }
 
-            // 崩溃类失败自动重试一次
-            if attempt == 0, case .failed(let failure) = report.verdict,
-               failure == .crashed || failure == .missingDoneSentinel {
+            if BatchRetryPolicy.shouldRetry(report, retries: attempt) {
                 attempt += 1
+                job.automaticRetryCount = attempt
                 logSink.append(jobID: jobID, text: "首次失败（\(report.failureMessage)），自动重试一次…", kind: .warning)
                 continue
             }
@@ -315,10 +441,11 @@ public final class JobQueue: ObservableObject {
             if report.verdict.isSuccess, needsSceneCheck {
                 logSink.append(jobID: jobID, text: "正在渲染实验性静态预览…", kind: .marker)
                 let workDirectory = job.request.outputDirectory
+                let quality = job.sceneQuality
                 let task = Task.detached(priority: .userInitiated) { () -> PreviewResult in
                     do {
-                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory, flattenSingleLayerAlpha: true)
-                        return outcome.rendered ? .rendered(outcome.report) : .notNeeded(originalImage: outcome.originalImage)
+                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory, flattenSingleLayerAlpha: true, quality: quality)
+                        return outcome.rendered ? .rendered(outcome.report) : .notNeeded(originalImage: outcome.originalImage, report: outcome.report)
                     } catch {
                         return .failed(error.localizedDescription)
                     }
@@ -333,9 +460,11 @@ public final class JobQueue: ObservableObject {
                 let warning: String?
                 switch result {
                 case .rendered(let report):
+                    job.sceneReport = report
                     sceneImage = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
                     warning = "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
-                case .notNeeded(let originalImage):
+                case .notNeeded(let originalImage, let report):
+                    job.sceneReport = report
                     if job.sceneImageContent == .complete { sceneImage = originalImage }
                     warning = nil
                 case .failed(let error):
@@ -391,9 +520,10 @@ public final class JobQueue: ObservableObject {
                 let content = job.sceneImageContent
                 let image = sceneImage
                 let title = job.item.title
+                let rules = job.batchRules
                 let task = Task.detached(priority: .userInitiated) {
                     ImageExporter.prepare(from: workDirectory, xray: xray, sceneImageContent: content,
-                                          sceneImage: image, sceneImageTitle: title, isCancelled: { Task.isCancelled })
+                                          sceneImage: image, sceneImageTitle: title, rules: rules, isCancelled: { Task.isCancelled })
                 }
                 imagePreparationTasks[jobID] = task
                 let prepared = await task.value
@@ -406,10 +536,13 @@ public final class JobQueue: ObservableObject {
                 let folderName = directory.lastPathComponent
                 let policy = job.imageConflictPolicy
                 let previous = job.previousImageNames
+                let resumed = job.isResumed
+                let outputs = job.batchOutputs
                 let writer = Task.detached(priority: .userInitiated) {
                     ImageExporter.write(prepared, to: directory.deletingLastPathComponent(),
                                         folderName: folderName, conflictPolicy: policy,
-                                        previousNames: previous, isCancelled: { Task.isCancelled })
+                                        previousNames: previous, resumed: resumed,
+                                        deduplication: outputs, isCancelled: { Task.isCancelled })
                 }
                 imageWriteTasks[jobID] = writer
                 let result = await writer.value
@@ -429,6 +562,15 @@ public final class JobQueue: ObservableObject {
                     return
                 }
 
+                if result.isEmpty, result.filteredCount + result.duplicateCount > 0,
+                   result.failures.isEmpty, report.verdict == .success, sceneImageFailure == nil {
+                    let message = "按批处理规则未新增图片：\(result.summary)"
+                    job.warnings.append(message)
+                    job.state = .succeeded
+                    job.endedAt = Date()
+                    logSink.append(jobID: jobID, text: message, kind: .marker)
+                    return
+                }
                 if result.isEmpty {
                     let warning: String
                     if !result.failures.isEmpty {
@@ -569,6 +711,8 @@ public final class JobQueue: ObservableObject {
 
     /// 退出时同步终止所有子进程（否则残留 repkg 会继续写 GB 级文件）。
     public func terminateAllChildren() {
+        flushRecovery()
+        terminating = true
         for job in jobs where job.state.isRunning {
             previewTasks[job.id]?.cancel()
             xrayTasks[job.id]?.cancel()

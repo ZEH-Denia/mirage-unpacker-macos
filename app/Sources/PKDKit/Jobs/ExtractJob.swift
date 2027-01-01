@@ -91,6 +91,14 @@ public final class ExtractJob: ObservableObject, Identifiable {
     public internal(set) var capturedOutputRoot: URL?
     var targetKey = ""
     var previousImageNames: Set<String> = []
+    var canonicalRoot = ""
+    var packageModified: Date?
+    var batchOutputs: BatchOutputs?
+    var isResumed = false
+    public internal(set) var batchRules = BatchRules()
+    public internal(set) var sceneQuality: SceneRenderQuality = .high
+    @Published public internal(set) var sceneReport: ScenePreviewReport?
+    @Published public internal(set) var automaticRetryCount = 0
 
     @Published public var state: JobState = .queued
     @Published public var progress = ExtractProgress()
