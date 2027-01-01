@@ -8,11 +8,20 @@ OUT="${JOBQUEUE_TEMP_TEST_EVIDENCE:-$REPO/app/.build/jobqueue-temp-tests-$STAMP}
 BIN="$OUT/fault-jobqueue-temp-tests"
 FAKE="$OUT/engine-fastinfo-slowextract"
 PKG="$REPO/tools/testdata/test_scene.pkg"
+SINGLE="$OUT/single.pkg"
 mkdir -p "$OUT" || exit 2
 printf 'repo=%s\nout=%s\n' "$REPO" "$OUT" > "$OUT/env.txt"
 command -v swiftc >/dev/null 2>&1 || { echo "❌ 前置条件缺失：swiftc" >&2; exit 2; }
 [ -f "$REPO/app/.build/debug/libPKDKit.a" ] || { echo "❌ 前置条件缺失：先 swift build --disable-sandbox" >&2; exit 2; }
 [ -f "$PKG" ] || { echo "❌ 前置条件缺失：$PKG" >&2; exit 2; }
+python3 -B - "$REPO/tools/testdata" "$SINGLE" <<'PYTHON' || exit 2
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from make_test_pkg import build_pkg, build_tex
+
+Path(sys.argv[2]).write_bytes(build_pkg([("materials/simple.tex", build_tex(64, 64))]))
+PYTHON
 printf '%s\n' '#!/bin/bash' 'if [ "$1" = "extract" ]; then exec sleep 30; fi' 'echo start' 'echo Done' 'exit 0' > "$FAKE"
 chmod +x "$FAKE"
 if ! swiftc -parse-as-library -I "$REPO/app/.build/debug" -L "$REPO/app/.build/debug" -lPKDKit \
@@ -21,7 +30,7 @@ if ! swiftc -parse-as-library -I "$REPO/app/.build/debug" -L "$REPO/app/.build/d
   tail -20 "$OUT/compile.log" >&2
   exit 2
 fi
-"$BIN" "$OUT/run" "$FAKE" "$PKG" > "$OUT/run.log" 2>&1
+"$BIN" "$OUT/run" "$FAKE" "$PKG" "$SINGLE" > "$OUT/run.log" 2>&1
 STATUS=$?
 cat "$OUT/run.log"
 echo ""

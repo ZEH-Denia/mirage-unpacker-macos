@@ -22,7 +22,7 @@ struct JobQueueTempTests {
     @MainActor
     static func main() async {
         let args = CommandLine.arguments
-        guard args.count >= 4 else { print("usage: <scratch> <fake-engine> <pkg>"); exit(2) }
+        guard args.count >= 5 else { print("usage: <scratch> <fake-engine> <pkg> <single-tex>"); exit(2) }
         let base = URL(fileURLWithPath: args[1], isDirectory: true)
         let engine = URL(fileURLWithPath: args[2])
         let pkg = URL(fileURLWithPath: args[3])
@@ -118,6 +118,13 @@ struct JobQueueTempTests {
         } catch {
             check("blocked export fixture", false, error.localizedDescription)
         }
+        settings.convertTextures = false
+        let single = queue.enqueue(items: [item(pkg: URL(fileURLWithPath: args[4]))], settings: settings,
+                                   imageExportDestination: base.appendingPathComponent("single"), sceneImageContent: .both)[0]
+        for _ in 0..<200 where !single.state.isTerminal { await sleep(0.05) }
+        check("single TEX is converted in both mode even when full extraction keeps TEX",
+              single.state == .succeeded && single.exportedImages?.files == ["simple.png"] && !settings.convertTextures,
+              single.state.label)
         defaults.removePersistentDomain(forName: suite)
         if failures.isEmpty { print("ALL JOBQUEUE TEMP TESTS PASSED") }
         else { print("FAILURES: \(failures.joined(separator: ", "))"); exit(1) }
