@@ -1,10 +1,17 @@
 import Foundation
 import CoreGraphics
 import ImageIO
-import UniformTypeIdentifiers
 
 /// 一次静态预览的组成说明，供界面如实告知限制，避免“成功但画面不完整”无从察觉。
 public struct ScenePreviewReport: Sendable, Equatable {
+    public var quality: SceneRenderQuality = .high
+    public var outputWidth = 0
+    public var outputHeight = 0
+    public var renderedBands = 0
+    public var originalPassthrough = false
+    public var blendedLayers = 0
+    public var hiddenLayers = 0
+    public var staticMeshFallbacks = 0
     /// 实际绘制的图层数量。
     public var drawnLayers = 0
     /// 使用了脚本/动画绑定属性的静态默认值（脚本与动画不执行）。
@@ -27,7 +34,14 @@ public struct ScenePreviewReport: Sendable, Equatable {
     public var posedPuppets = 0
 
     public var summary: String {
-        var parts = ["已组合 \(drawnLayers) 个图层"]
+        var parts = [quality.title]
+        if outputWidth > 0 { parts.append("\(outputWidth) × \(outputHeight) 像素") }
+        if originalPassthrough { parts.append("直接保留单层原图") }
+        else { parts.append("已组合 \(drawnLayers) 个图层") }
+        if renderedBands > 1 { parts.append("分 \(renderedBands) 块写出") }
+        if blendedLayers > 0 { parts.append("\(blendedLayers) 层应用正片叠底或滤色") }
+        if hiddenLayers > 0 { parts.append("\(hiddenLayers) 个隐藏对象未绘制") }
+        if staticMeshFallbacks > 0 { parts.append("\(staticMeshFallbacks) 个 puppet 无法应用首帧，保留原网格") }
         if approximatedBindings > 0 { parts.append("\(approximatedBindings) 处脚本/动画绑定按静态默认值") }
         if conditionalBindings > 0 { parts.append("\(conditionalBindings) 处条件绑定未求值") }
         if undrawnObjects > 0 { parts.append("\(undrawnObjects) 个非图片对象未渲染") }
@@ -62,7 +76,8 @@ public enum ExperimentalPuppetPreview {
         try renderDetailed(in: directory).rendered
     }
 
-    public static func renderDetailed(in directory: URL, flattenSingleLayerAlpha: Bool = false) throws -> SceneRenderOutcome {
+    public static func renderDetailed(in directory: URL, flattenSingleLayerAlpha: Bool = false,
+                                      quality: SceneRenderQuality = .high) throws -> SceneRenderOutcome {
         func safeURL(_ path: String) throws -> URL {
             guard !path.hasPrefix("/"), !path.contains("\\"), !path.split(separator: "/").contains("..") else {
                 throw PreviewError.unsupportedScene
@@ -82,6 +97,7 @@ public enum ExperimentalPuppetPreview {
             return json
         }
         var report = ScenePreviewReport()
+        report.quality = quality
         let json = try readJSON("scene.json")
         // 目录里多张纹理只是预检线索；没有实际图片层引用时保持普通导出。
         guard let objects = json["objects"] as? [[String: Any]],
@@ -91,9 +107,9 @@ public enum ExperimentalPuppetPreview {
         guard let general = json["general"] as? [String: Any],
               let projection = general["orthogonalprojection"] as? [String: Any],
               let w = projection["width"] as? Int, let h = projection["height"] as? Int,
-              (1...8192).contains(w), (1...8192).contains(h),
+              (1...16_384).contains(w), (1...16_384).contains(h),
               objects.count <= 1000 else { throw PreviewError.unsupportedScene }
-        let outputScale = min(4.0, 4096.0 / CGFloat(max(w, h)))
+        let outputScale = quality.scale(width: w, height: h)
         let width = max(1, Int((CGFloat(w) * outputScale).rounded()))
         let height = max(1, Int((CGFloat(h) * outputScale).rounded()))
         let bg = try numbers(general["clearcolor"], fallback: [0, 0, 0])
@@ -132,12 +148,13 @@ public enum ExperimentalPuppetPreview {
             let tint: [CGFloat]
             let alpha: CGFloat
             let animationLayers: [[String: Any]]
+            var blend: CGBlendMode = .normal
         }
         var layers: [Layer] = []
         for object in objects {
             if let rawVisible = object["visible"] {
                 guard let visible = try resolve(rawVisible) as? Bool else { throw PreviewError.unsupportedScene }
-                if !visible { continue }
+                if !visible { report.hiddenLayers += 1; continue }
             }
             if let path = object["image"] as? String, path.lowercased().hasSuffix(".mdl") {
                 throw PreviewError.unsupportedScene
@@ -162,7 +179,7 @@ public enum ExperimentalPuppetPreview {
                     continue
                 }
             }
-            guard let parents = try parentChain(object) else { continue }
+            guard let parents = try parentChain(object) else { report.hiddenLayers += 1; continue }
             if paint == .texture {
                 let descriptor = try readJSON(imagePath)
                 // 场景对象的 origin 决定裁剪后图片的位置。cropoffset 记录编辑期裁剪元数据，
@@ -183,9 +200,15 @@ public enum ExperimentalPuppetPreview {
                           let textures = passes[0]["textures"] as? [Any], textures.count == 1,
                           let textureName = textures.first as? String,
                           let shader = passes[0]["shader"] as? String,
-                          ["genericimage", "genericimage2", "genericimage3", "genericimage4"].contains(shader),
-                          ["translucent", "normal"].contains(passes[0]["blending"] as? String ?? "translucent") else {
+                          ["genericimage", "genericimage2", "genericimage3", "genericimage4"].contains(shader) else {
                         throw PreviewError.unsupportedScene
+                    }
+                    let blend: CGBlendMode
+                    switch passes[0]["blending"] as? String ?? "translucent" {
+                    case "translucent", "normal": blend = .normal
+                    case "multiply": blend = .multiply
+                    case "screen": blend = .screen
+                    default: throw PreviewError.unsupportedScene
                     }
                     let texturePath = textureName.hasPrefix("materials/") ? textureName : "materials/" + textureName
                     let puppet = try (descriptor["puppet"] as? String).map { try safeURL($0) }
@@ -196,14 +219,15 @@ public enum ExperimentalPuppetPreview {
                     }
                     // 先判断是否真的会绘制；不可见图层不应因外观属性而回退整张预览。
                     let alpha = try normalizedAlpha(object["alpha"])
-                    guard alpha > 0 else { continue }
+                    guard alpha > 0 else { report.hiddenLayers += 1; continue }
+                    if blend != .normal { report.blendedLayers += 1 }
                     try requireUnmodifiedAppearance(object)
                     let tint = try colorTint(object)
                     if tint.contains(where: { abs($0 - 1) > 0.00001 }) { report.tintedLayers += 1 }
                     record(object, report: &report)
                     layers.append(Layer(object: object, parents: parents, model: puppet, texture: texture,
                                         solid: nil, tint: tint, alpha: alpha,
-                                        animationLayers: object["animationlayers"] as? [[String: Any]] ?? []))
+                                        animationLayers: object["animationlayers"] as? [[String: Any]] ?? [], blend: blend))
                     continue
                 }
             }
@@ -227,7 +251,8 @@ public enum ExperimentalPuppetPreview {
                                 solid: fill, tint: [1, 1, 1], alpha: alpha, animationLayers: []))
         }
         guard !layers.isEmpty else { return SceneRenderOutcome(rendered: false, report: report) }
-        if objects.count == 1, layers.count == 1, layers[0].model == nil, layers[0].parents.isEmpty,
+        if quality == .high, objects.count == 1, layers.count == 1, layers[0].blend == .normal,
+           layers[0].model == nil, layers[0].parents.isEmpty,
            let texture = layers[0].texture {
             let object = layers[0].object
             let origin = try numbers(object["origin"], fallback: [0, 0, 0])
@@ -252,92 +277,103 @@ public enum ExperimentalPuppetPreview {
                object["color"] == nil, object["brightness"] == nil,
                object["colorBlendMode"] == nil,
                object["effects"] == nil || effects?.isEmpty == true {
+                if hasNoAlpha {
+                    report.originalPassthrough = true
+                    report.outputWidth = imageWidth
+                    report.outputHeight = imageHeight
+                }
                 return SceneRenderOutcome(rendered: false, report: report, originalImage: hasNoAlpha ? texture : nil)
             }
         }
-        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw PreviewError.writeFailed
-        }
-        ctx.setFillColor(red: max(0, min(1, bg[0])), green: max(0, min(1, bg[1])), blue: max(0, min(1, bg[2])), alpha: 1)
-        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        ctx.interpolationQuality = .high
-        ctx.setShouldAntialias(false) // 分别裁切的三角形边缘不可半透明，否则出现网格裂缝。
-        ctx.scaleBy(x: outputScale, y: outputScale)
-        for layer in layers {
-            try Task.checkCancellation()
-            try autoreleasepool {
-                let origin = try numbers(layer.object["origin"], fallback: [0, 0, 0])
-                let scale = try numbers(layer.object["scale"], fallback: [1, 1, 1])
-                // 静态 scene.json 的 angles 以弧度保存（脚本 API 才是角度制）。
-                let angles = try numbers(layer.object["angles"], fallback: [0, 0, 0])
-                guard abs(angles[0]) < 0.00001, abs(angles[1]) < 0.00001 else {
-                    throw PreviewError.unsupportedScene
-                }
-                var tinted: CGImage?
-                if let texture = layer.texture {
-                    guard let source = CGImageSourceCreateWithURL(texture as CFURL,
-                                                                  [kCGImageSourceShouldCache: false] as CFDictionary),
-                          let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                          let iw = metadata[kCGImagePropertyPixelWidth] as? Int,
-                          let ih = metadata[kCGImagePropertyPixelHeight] as? Int,
-                          (1...8192).contains(iw), (1...8192).contains(ih),
-                          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-                        throw PreviewError.invalidTexture
-                    }
-                    tinted = try tintedImage(image, tint: layer.tint)
-                }
-                ctx.saveGState()
-                defer { ctx.restoreGState() }
-                for parent in layer.parents {
-                    let position = try numbers(parent["origin"], fallback: [0, 0, 0])
-                    let rotation = try numbers(parent["angles"], fallback: [0, 0, 0])
-                    let parentScale = try numbers(parent["scale"], fallback: [1, 1, 1])
-                    guard abs(rotation[0]) < 0.00001, abs(rotation[1]) < 0.00001 else {
+        func draw(_ ctx: CGContext, _ firstBand: Bool) throws {
+            ctx.setFillColor(red: max(0, min(1, bg[0])), green: max(0, min(1, bg[1])), blue: max(0, min(1, bg[2])), alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            ctx.interpolationQuality = quality == .quick ? .medium : .high
+            ctx.setShouldAntialias(false) // 分别裁切的三角形边缘不可半透明，否则出现网格裂缝。
+            ctx.scaleBy(x: outputScale, y: outputScale)
+            for layer in layers {
+                try Task.checkCancellation()
+                try autoreleasepool {
+                    let origin = try numbers(layer.object["origin"], fallback: [0, 0, 0])
+                    let scale = try numbers(layer.object["scale"], fallback: [1, 1, 1])
+                    // 静态 scene.json 的 angles 以弧度保存（脚本 API 才是角度制）。
+                    let angles = try numbers(layer.object["angles"], fallback: [0, 0, 0])
+                    guard abs(angles[0]) < 0.00001, abs(angles[1]) < 0.00001 else {
                         throw PreviewError.unsupportedScene
                     }
-                    ctx.translateBy(x: position[0], y: position[1])
-                    ctx.rotate(by: rotation[2])
-                    ctx.scaleBy(x: parentScale[0], y: parentScale[1])
-                }
-                ctx.translateBy(x: origin[0], y: origin[1])
-                ctx.rotate(by: angles[2])
-                ctx.scaleBy(x: scale[0], y: scale[1])
-                ctx.setAlpha(layer.alpha)
-                // 透明度应用于整层，不能逐三角形重复叠加共享边缘。
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                defer { ctx.endTransparencyLayer() }
-                if let solid = layer.solid {
-                    let size = try objectSize(layer.object, texture: nil)
-                    guard size[0] > 0, size[1] > 0 else { throw PreviewError.unsupportedScene }
-                    ctx.setFillColor(red: max(0, min(1, solid[0])), green: max(0, min(1, solid[1])),
-                                     blue: max(0, min(1, solid[2])), alpha: 1)
-                    ctx.fill(CGRect(x: -size[0]/2, y: -size[1]/2, width: size[0], height: size[1]))
-                } else if let model = layer.model, let tinted {
-                    if try drawMesh(model: model, image: tinted, context: ctx,
-                                    animationLayers: layer.animationLayers) {
-                        report.posedPuppets += 1
+                    var tinted: CGImage?
+                    if let texture = layer.texture {
+                        guard let source = CGImageSourceCreateWithURL(texture as CFURL,
+                                                                      [kCGImageSourceShouldCache: false] as CFDictionary),
+                              let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                              let iw = metadata[kCGImagePropertyPixelWidth] as? Int,
+                              let ih = metadata[kCGImagePropertyPixelHeight] as? Int,
+                              (1...8192).contains(iw), (1...8192).contains(ih) else {
+                            throw PreviewError.invalidTexture
+                        }
+                        let decoded: CGImage?
+                        if quality == .quick && max(iw, ih) > 2048 && layer.model == nil {
+                            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                           kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary
+                            decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+                        } else {
+                            decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
+                        }
+                        guard let image = decoded else { throw PreviewError.invalidTexture }
+                        tinted = try tintedImage(image, tint: layer.tint)
                     }
-                } else if let tinted {
-                    let size = try objectSize(layer.object, texture: layer.texture)
-                    guard size[0] > 0, size[1] > 0 else { throw PreviewError.unsupportedScene }
-                    ctx.draw(tinted, in: CGRect(x: -size[0]/2, y: -size[1]/2, width: size[0], height: size[1]))
-                } else {
-                    throw PreviewError.unsupportedScene
+                    ctx.saveGState()
+                    defer { ctx.restoreGState() }
+                    for parent in layer.parents {
+                        let position = try numbers(parent["origin"], fallback: [0, 0, 0])
+                        let rotation = try numbers(parent["angles"], fallback: [0, 0, 0])
+                        let parentScale = try numbers(parent["scale"], fallback: [1, 1, 1])
+                        guard abs(rotation[0]) < 0.00001, abs(rotation[1]) < 0.00001 else {
+                            throw PreviewError.unsupportedScene
+                        }
+                        ctx.translateBy(x: position[0], y: position[1])
+                        ctx.rotate(by: rotation[2])
+                        ctx.scaleBy(x: parentScale[0], y: parentScale[1])
+                    }
+                    ctx.translateBy(x: origin[0], y: origin[1])
+                    ctx.rotate(by: angles[2])
+                    ctx.scaleBy(x: scale[0], y: scale[1])
+                    ctx.setAlpha(layer.alpha)
+                    ctx.setBlendMode(layer.blend)
+                    // 网格需逐层应用透明度，避免三角形边缘重复叠加。单矩形直接绘制，节省一份缓冲。
+                    if layer.model != nil { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
+                    else { ctx.setShouldAntialias(quality != .quick) }
+                    defer { if layer.model != nil { ctx.endTransparencyLayer() } }
+                    if let solid = layer.solid {
+                        let size = try objectSize(layer.object, texture: nil)
+                        guard size[0] > 0, size[1] > 0 else { throw PreviewError.unsupportedScene }
+                        ctx.setFillColor(red: max(0, min(1, solid[0])), green: max(0, min(1, solid[1])),
+                                         blue: max(0, min(1, solid[2])), alpha: 1)
+                        ctx.fill(CGRect(x: -size[0]/2, y: -size[1]/2, width: size[0], height: size[1]))
+                    } else if let model = layer.model, let tinted {
+                        let posed = try drawMesh(model: model, image: tinted, context: ctx,
+                                                 animationLayers: layer.animationLayers)
+                        if firstBand {
+                            if posed { report.posedPuppets += 1 }
+                            else if !layer.animationLayers.isEmpty { report.staticMeshFallbacks += 1 }
+                        }
+                    } else if let tinted {
+                        let size = try objectSize(layer.object, texture: layer.texture)
+                        guard size[0] > 0, size[1] > 0 else { throw PreviewError.unsupportedScene }
+                        ctx.draw(tinted, in: CGRect(x: -size[0]/2, y: -size[1]/2, width: size[0], height: size[1]))
+                    } else {
+                        throw PreviewError.unsupportedScene
+                    }
+                    if firstBand { report.drawnLayers += 1 }
                 }
-                report.drawnLayers += 1
             }
         }
-        try Task.checkCancellation()
-        let encoded = NSMutableData()
-        guard let output = ctx.makeImage(),
-              let dest = CGImageDestinationCreateWithData(encoded, UTType.png.identifier as CFString, 1, nil) else {
-            throw PreviewError.writeFailed
-        }
-        CGImageDestinationAddImage(dest, output, nil)
-        guard CGImageDestinationFinalize(dest) else { throw PreviewError.writeFailed }
-        try (encoded as Data).write(to: directory.appendingPathComponent(outputName), options: .atomic)
+        let bands = try BandedPNG.write(width: width, height: height,
+                                        to: directory.appendingPathComponent(outputName), opaque: true,
+                                        maxBandPixels: quality == .original ? 4_194_304 : 16_777_216, draw: draw)
+        report.renderedBands = bands
+        report.outputWidth = width
+        report.outputHeight = height
         return SceneRenderOutcome(rendered: true, report: report)
     }
 
@@ -481,7 +517,7 @@ public enum ExperimentalPuppetPreview {
         let width = image.width, height = image.height
         guard width > 0, height > 0, width * height <= 16_000_000 else { throw PreviewError.unsupportedScene }
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw PreviewError.writeFailed
         }
