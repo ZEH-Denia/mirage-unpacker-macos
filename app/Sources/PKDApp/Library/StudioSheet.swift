@@ -15,6 +15,11 @@ enum StudioPanel: Identifiable {
 struct ExportPreferences: Codable, Equatable {
     var rules = BatchRules()
     var quality = SceneRenderQuality.high
+    private var clean: Bool? = nil
+    var cleanStaticLayers: Bool {
+        get { clean ?? true }
+        set { clean = newValue }
+    }
     var isFiltered: Bool { rules != BatchRules() }
     var summary: String {
         var labels: [String] = []
@@ -42,7 +47,7 @@ struct StudioSheet: View {
         case .libraries: LibraryLocationsView()
         case .rules: ExportRulesView(initial: model.batch)
         case .preview(let item):
-            PackagePreviewView(item: item, engineURL: model.queue.engineURL, xrayComparison: { normal, layer in
+            PackagePreviewView(item: item, engineURL: model.queue.engineURL, cleanStaticLayers: model.batch.cleanStaticLayers, xrayComparison: { normal, layer in
                 AnyView(XRayComparisonView(normalURL: normal, xrayURL: layer))
             })
         }
@@ -64,6 +69,8 @@ private struct ExportRulesView: View {
                     Picker("质量", selection: $draft.quality) {
                         ForEach(SceneRenderQuality.allCases) { mode in Text(mode.title).tag(mode) }
                     }.pickerStyle(.segmented).labelsHidden().accessibilityLabel("合成质量")
+                    Toggle("修复渐变缺块并隐藏空白媒体控件", isOn: $draft.cleanStaticLayers)
+                        .help("只影响静态合成。关闭可保留原图层的色块和媒体占位。")
                     Text(draft.quality.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Section("图片筛选") {
@@ -82,7 +89,7 @@ private struct ExportRulesView: View {
                 Button("取消") { model.studioPanel = nil }.keyboardShortcut(.cancelAction)
                 Button("保存规则") { model.applyExportPreferences(draft) }.keyboardShortcut(.defaultAction)
             }
-        }.padding(22).frame(width: 560, height: 535)
+        }.padding(22).frame(width: 560, height: 565)
     }
 }
 

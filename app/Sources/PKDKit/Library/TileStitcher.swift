@@ -133,7 +133,7 @@ public enum TileStitcher {
             guard values.isRegularFile == true else { continue }
             let ext = url.pathExtension.lowercased()
             if ["gif", "mp4", "webm", "mov", "mdl"].contains(ext) { return nil }
-            if ext == "tex" { textures.insert(url.deletingPathExtension().path); continue }
+            if ext == "tex" { textures.insert(StorageScanner.canonicalPath(url.deletingLastPathComponent()).appending("/" + url.deletingPathExtension().lastPathComponent)); continue }
             guard ["png", "jpg", "jpeg", "webp"].contains(ext),
                   url.lastPathComponent.lowercased() != "preview.jpg" else { continue }
             // 一张辅助纹理也不能丢掉后继续拼，避免把同一图层的遮罩当成邻接图块。
@@ -146,7 +146,7 @@ public enum TileStitcher {
             files.append(url)
         }
         guard !readError, files.count >= 2,
-              textures.isSubset(of: Set(files.map { $0.deletingPathExtension().path })) else { return nil }
+              textures.isSubset(of: Set(files.map { StorageScanner.canonicalPath($0.deletingLastPathComponent()) + "/" + $0.deletingPathExtension().lastPathComponent })) else { return nil }
         return files.sorted { $0.path < $1.path }
     }
 

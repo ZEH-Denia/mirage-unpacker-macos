@@ -7,6 +7,7 @@ import PKDKit
 struct PackagePreviewView: View {
     let item: WallpaperItem
     let engineURL: URL?
+    var cleanStaticLayers = true
     var xrayComparison: ((URL, URL) -> AnyView)? = nil
 
     @Environment(\.dismiss) private var dismiss
@@ -232,7 +233,7 @@ struct PackagePreviewView: View {
     @MainActor private func open() async {
         let current = attempt
         do {
-            let result = try await PackagePreview.open(item: item, engineURL: engineURL) { message in
+            let result = try await PackagePreview.open(item: item, engineURL: engineURL, cleanStaticLayers: cleanStaticLayers) { message in
                 Task { @MainActor in
                     if attempt == current && preview == nil { stage = message }
                 }

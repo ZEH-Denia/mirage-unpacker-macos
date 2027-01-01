@@ -96,6 +96,8 @@ public final class ExtractJob: ObservableObject, Identifiable {
     var batchOutputs: BatchOutputs?
     var isResumed = false
     public internal(set) var batchRules = BatchRules()
+    public internal(set) var cleanStaticLayers = true
+    @Published public internal(set) var previewComparison: PreviewComparison?
     public internal(set) var sceneQuality: SceneRenderQuality = .high
     @Published public internal(set) var sceneReport: ScenePreviewReport?
     @Published public internal(set) var automaticRetryCount = 0

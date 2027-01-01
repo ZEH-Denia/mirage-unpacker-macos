@@ -9,6 +9,15 @@ public struct ScenePreviewReport: Sendable, Equatable {
     public var outputHeight = 0
     public var renderedBands = 0
     public var originalPassthrough = false
+    public var tileSummary: String?
+    public var animatedFrames = 0
+    public var scriptedSprites = 0
+    public var scrollingMaterials = 0
+    public var maskedLayers = 0
+    public var repairedGradients = 0
+    public var mediaPlaceholders = 0
+    public var anchoredLayers = 0
+    public var clampedEdges = 0
     public var blendedLayers = 0
     public var hiddenLayers = 0
     public var staticMeshFallbacks = 0
@@ -39,7 +48,16 @@ public struct ScenePreviewReport: Sendable, Equatable {
         if originalPassthrough { parts.append("直接保留单层原图") }
         else { parts.append("已组合 \(drawnLayers) 个图层") }
         if renderedBands > 1 { parts.append("分 \(renderedBands) 块写出") }
-        if blendedLayers > 0 { parts.append("\(blendedLayers) 层应用正片叠底或滤色") }
+        if let tileSummary { parts.append(tileSummary) }
+        if blendedLayers > 0 { parts.append("\(blendedLayers) 层使用混合模式") }
+        if maskedLayers > 0 { parts.append("\(maskedLayers) 层应用遮罩") }
+        if clampedEdges > 0 { parts.append("已补齐视差渐变边界") }
+        if anchoredLayers > 0 { parts.append("\(anchoredLayers) 层校正对齐锚点") }
+        if animatedFrames > 0 { parts.append("\(animatedFrames) 张动态纹理取首帧") }
+        if scriptedSprites > 0 { parts.append("按初始图集和边界框还原首帧，未执行脚本") }
+        if scrollingMaterials > 0 { parts.append("滚动材质按初始坐标绘制") }
+        if repairedGradients > 0 { parts.append("已修复 \(repairedGradients) 层渐变中的通道缺块") }
+        if mediaPlaceholders > 0 { parts.append("省略 \(mediaPlaceholders) 个无实时内容的媒体占位层") }
         if hiddenLayers > 0 { parts.append("\(hiddenLayers) 个隐藏对象未绘制") }
         if staticMeshFallbacks > 0 { parts.append("\(staticMeshFallbacks) 个 puppet 无法应用首帧，保留原网格") }
         if approximatedBindings > 0 { parts.append("\(approximatedBindings) 处脚本/动画绑定按静态默认值") }
@@ -77,7 +95,7 @@ public enum ExperimentalPuppetPreview {
     }
 
     public static func renderDetailed(in directory: URL, flattenSingleLayerAlpha: Bool = false,
-                                      quality: SceneRenderQuality = .high) throws -> SceneRenderOutcome {
+                                      quality: SceneRenderQuality = .high, cleanStaticLayers: Bool = true) throws -> SceneRenderOutcome {
         func safeURL(_ path: String) throws -> URL {
             guard !path.hasPrefix("/"), !path.contains("\\"), !path.split(separator: "/").contains("..") else {
                 throw PreviewError.unsupportedScene
@@ -98,9 +116,12 @@ public enum ExperimentalPuppetPreview {
         }
         var report = ScenePreviewReport()
         report.quality = quality
+        if let result = try TileStitcher.renderIfConfident(in: directory, quality: quality) {
+            return SceneRenderOutcome(rendered: true, report: result.report)
+        }
         let json = try readJSON("scene.json")
         // 目录里多张纹理只是预检线索；没有实际图片层引用时保持普通导出。
-        guard let objects = json["objects"] as? [[String: Any]],
+        guard var objects = json["objects"] as? [[String: Any]],
               objects.contains(where: { $0["image"] is String }) else {
             return SceneRenderOutcome(rendered: false, report: report)
         }
@@ -109,6 +130,11 @@ public enum ExperimentalPuppetPreview {
               let w = projection["width"] as? Int, let h = projection["height"] as? Int,
               (1...16_384).contains(w), (1...16_384).contains(h),
               objects.count <= 1000 else { throw PreviewError.unsupportedScene }
+        if let sprite = StaticSceneLayout.initialSprite(in: objects, width: w, height: h, root: directory) {
+            objects.append(sprite)
+            report.scriptedSprites += 1
+        }
+        let omitted = cleanStaticLayers ? StaticSceneLayout.mediaPlaceholders(objects) : []
         let outputScale = quality.scale(width: w, height: h)
         let width = max(1, Int((CGFloat(w) * outputScale).rounded()))
         let height = max(1, Int((CGFloat(h) * outputScale).rounded()))
@@ -149,9 +175,24 @@ public enum ExperimentalPuppetPreview {
             let alpha: CGFloat
             let animationLayers: [[String: Any]]
             var blend: CGBlendMode = .normal
+            var mask: StaticMaterial.Mask?
+            var maskURL: URL?
+        }
+        func textureFile(_ name: String) throws -> URL {
+            let file = name.hasPrefix("materials/") ? name : "materials/" + name
+            let stem = file.hasSuffix(".tex") ? String(file.dropLast(4)) : file
+            for ext in ["png","jpg","jpeg","webp","gif","apng","mp4","mov","m4v"] {
+                let url = try safeURL(stem + "." + ext)
+                if FileManager.default.fileExists(atPath: url.path) { return url }
+            }
+            throw PreviewError.missingTexture(stem + ".tex")
         }
         var layers: [Layer] = []
         for object in objects {
+            if let id = object["id"] as? Int, omitted.contains(id) {
+                report.mediaPlaceholders += 1
+                continue
+            }
             if let rawVisible = object["visible"] {
                 guard let visible = try resolve(rawVisible) as? Bool else { throw PreviewError.unsupportedScene }
                 if !visible { report.hiddenLayers += 1; continue }
@@ -195,39 +236,33 @@ public enum ExperimentalPuppetPreview {
                     guard let materialPath = descriptor["material"] as? String else {
                         throw PreviewError.unsupportedScene
                     }
-                    let material = try readJSON(materialPath)
-                    guard let passes = material["passes"] as? [[String: Any]], passes.count == 1,
-                          let textures = passes[0]["textures"] as? [Any], textures.count == 1,
-                          let textureName = textures.first as? String,
-                          let shader = passes[0]["shader"] as? String,
-                          ["genericimage", "genericimage2", "genericimage3", "genericimage4"].contains(shader) else {
-                        throw PreviewError.unsupportedScene
-                    }
-                    let blend: CGBlendMode
-                    switch passes[0]["blending"] as? String ?? "translucent" {
-                    case "translucent", "normal": blend = .normal
-                    case "multiply": blend = .multiply
-                    case "screen": blend = .screen
-                    default: throw PreviewError.unsupportedScene
-                    }
-                    let texturePath = textureName.hasPrefix("materials/") ? textureName : "materials/" + textureName
-                    let puppet = try (descriptor["puppet"] as? String).map { try safeURL($0) }
-                    guard descriptor["puppet"] == nil || puppet != nil else { throw PreviewError.unsupportedScene }
-                    let textureURLs = try ["png", "jpg", "jpeg", "webp"].map { try safeURL(texturePath + "." + $0) }
-                    guard let texture = textureURLs.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
-                        throw PreviewError.missingTexture(texturePath + ".tex")
-                    }
-                    // 先判断是否真的会绘制；不可见图层不应因外观属性而回退整张预览。
                     let alpha = try normalizedAlpha(object["alpha"])
                     guard alpha > 0 else { report.hiddenLayers += 1; continue }
-                    if blend != .normal { report.blendedLayers += 1 }
+                    var material = try readJSON(materialPath)
+                    if var passes = material["passes"] as? [[String: Any]], passes.count == 1,
+                       let name = passes[0]["shader"] as? String, !name.hasPrefix("genericimage"),
+                       StaticSceneLayout.staticScroll(passes[0], in: directory) {
+                        passes[0]["shader"] = "genericimage"
+                        material["passes"] = passes
+                        report.scrollingMaterials += 1
+                    }
+                    let passes = try StaticMaterial.parse(material)
+                    let puppet = try (descriptor["puppet"] as? String).map { try safeURL($0) }
+                    guard descriptor["puppet"] == nil || puppet != nil else { throw PreviewError.unsupportedScene }
                     try requireUnmodifiedAppearance(object)
                     let tint = try colorTint(object)
                     if tint.contains(where: { abs($0 - 1) > 0.00001 }) { report.tintedLayers += 1 }
                     record(object, report: &report)
-                    layers.append(Layer(object: object, parents: parents, model: puppet, texture: texture,
-                                        solid: nil, tint: tint, alpha: alpha,
-                                        animationLayers: object["animationlayers"] as? [[String: Any]] ?? [], blend: blend))
+                    for pass in passes {
+                        let texture = try textureFile(pass.textureName)
+                        let maskURL = try pass.mask.map { try textureFile($0.textureName) }
+                        if pass.blend != .normal { report.blendedLayers += 1 }
+                        if maskURL != nil { report.maskedLayers += 1 }
+                        layers.append(Layer(object: object, parents: parents, model: puppet, texture: texture,
+                                            solid: nil, tint: tint, alpha: alpha,
+                                            animationLayers: object["animationlayers"] as? [[String: Any]] ?? [],
+                                            blend: pass.blend, mask: pass.mask, maskURL: maskURL))
+                    }
                     continue
                 }
             }
@@ -251,7 +286,10 @@ public enum ExperimentalPuppetPreview {
                                 solid: fill, tint: [1, 1, 1], alpha: alpha, animationLayers: []))
         }
         guard !layers.isEmpty else { return SceneRenderOutcome(rendered: false, report: report) }
+        let animated: Set<String> = ["gif", "apng", "mp4", "mov", "m4v"]
         if quality == .high, objects.count == 1, layers.count == 1, layers[0].blend == .normal,
+           layers[0].mask == nil, layers[0].object["alignment"] == nil, report.scrollingMaterials == 0,
+           !animated.contains(layers[0].texture?.pathExtension.lowercased() ?? ""),
            layers[0].model == nil, layers[0].parents.isEmpty,
            let texture = layers[0].texture {
             let object = layers[0].object
@@ -285,6 +323,9 @@ public enum ExperimentalPuppetPreview {
                 return SceneRenderOutcome(rendered: false, report: report, originalImage: hasNoAlpha ? texture : nil)
             }
         }
+        var frameCache: [URL: CGImage] = [:]
+        var cachedBytes = 0
+        var gradientCandidates = Set<URL>()
         func draw(_ ctx: CGContext, _ firstBand: Bool) throws {
             ctx.setFillColor(red: max(0, min(1, bg[0])), green: max(0, min(1, bg[1])), blue: max(0, min(1, bg[2])), alpha: 1)
             ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
@@ -303,23 +344,54 @@ public enum ExperimentalPuppetPreview {
                     }
                     var tinted: CGImage?
                     if let texture = layer.texture {
-                        guard let source = CGImageSourceCreateWithURL(texture as CFURL,
-                                                                      [kCGImageSourceShouldCache: false] as CFDictionary),
-                              let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-                              let iw = metadata[kCGImagePropertyPixelWidth] as? Int,
-                              let ih = metadata[kCGImagePropertyPixelHeight] as? Int,
-                              (1...8192).contains(iw), (1...8192).contains(ih) else {
-                            throw PreviewError.invalidTexture
-                        }
-                        let decoded: CGImage?
-                        if quality == .quick && max(iw, ih) > 2048 && layer.model == nil {
-                            let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                           kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary
-                            decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+                        var image: CGImage
+                        if animated.contains(texture.pathExtension.lowercased()) {
+                            if let frame = frameCache[texture] { image = frame }
+                            else {
+                                image = try StaticTextureFrame.firstFrame(at: texture)
+                                let cost = image.bytesPerRow * image.height
+                                if cost + cachedBytes <= 160 * 1024 * 1024 {
+                                    frameCache[texture] = image
+                                    cachedBytes += cost
+                                }
+                            }
+                            if firstBand { report.animatedFrames += 1 }
                         } else {
-                            decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
+                            guard let source = CGImageSourceCreateWithURL(texture as CFURL,
+                                                                          [kCGImageSourceShouldCache: false] as CFDictionary),
+                                  let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                                  let iw = metadata[kCGImagePropertyPixelWidth] as? Int,
+                                  let ih = metadata[kCGImagePropertyPixelHeight] as? Int,
+                                  (1...8192).contains(iw), (1...8192).contains(ih) else {
+                                throw PreviewError.invalidTexture
+                            }
+                            let decoded: CGImage?
+                            // Downsampling merges broken tile edges. Verify candidate gradients
+                            // at native resolution first, keeping the fast path for other images.
+                            let inspectGradient = cleanStaticLayers && iw >= 2*ih && iw*ih <= 16_777_216 &&
+                                layer.object["clampuvs"] as? Bool == true && layer.object["parallaxDepth"] != nil
+                            if quality == .quick && max(iw, ih) > 2048 && layer.model == nil && !inspectGradient {
+                                let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                               kCGImageSourceThumbnailMaxPixelSize: 2048] as CFDictionary
+                                decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+                            } else {
+                                decoded = CGImageSourceCreateImageAtIndex(source, 0, nil)
+                            }
+                            guard let decoded else { throw PreviewError.invalidTexture }
+                            image = decoded
                         }
-                        guard let image = decoded else { throw PreviewError.invalidTexture }
+                        if let mask = layer.mask, let file = layer.maskURL {
+                            image = try mask.apply(to: image, from: file)
+                        } else if cleanStaticLayers && layer.model == nil && layer.blend == .normal &&
+                                    (firstBand || gradientCandidates.contains(texture)) {
+                            if let corrected = try GradientRepair.corrected(image) {
+                                image = corrected
+                                if firstBand {
+                                    gradientCandidates.insert(texture)
+                                    report.repairedGradients += 1
+                                }
+                            }
+                        }
                         tinted = try tintedImage(image, tint: layer.tint)
                     }
                     ctx.saveGState()
@@ -344,12 +416,20 @@ public enum ExperimentalPuppetPreview {
                     if layer.model != nil { ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
                     else { ctx.setShouldAntialias(quality != .quick) }
                     defer { if layer.model != nil { ctx.endTransparencyLayer() } }
+                    func localRect(_ size: [CGFloat]) throws -> CGRect {
+                        let value = try layer.object["alignment"].map { try resolve($0) }
+                        let anchor = StaticSceneLayout.anchor(value, size: size)
+                        if firstBand, anchor.x != -size[0]/2 || anchor.y != -size[1]/2 {
+                            report.anchoredLayers += 1
+                        }
+                        return CGRect(origin: anchor, size: CGSize(width: size[0], height: size[1]))
+                    }
                     if let solid = layer.solid {
                         let size = try objectSize(layer.object, texture: nil)
                         guard size[0] > 0, size[1] > 0 else { throw PreviewError.unsupportedScene }
                         ctx.setFillColor(red: max(0, min(1, solid[0])), green: max(0, min(1, solid[1])),
                                          blue: max(0, min(1, solid[2])), alpha: 1)
-                        ctx.fill(CGRect(x: -size[0]/2, y: -size[1]/2, width: size[0], height: size[1]))
+                        ctx.fill(try localRect(size))
                     } else if let model = layer.model, let tinted {
                         let posed = try drawMesh(model: model, image: tinted, context: ctx,
                                                  animationLayers: layer.animationLayers)
@@ -358,9 +438,17 @@ public enum ExperimentalPuppetPreview {
                             else if !layer.animationLayers.isEmpty { report.staticMeshFallbacks += 1 }
                         }
                     } else if let tinted {
-                        let size = try objectSize(layer.object, texture: layer.texture)
+                        let size = layer.object["size"] == nil ? [CGFloat(tinted.width), CGFloat(tinted.height)] : try objectSize(layer.object, texture: layer.texture)
                         guard size[0] > 0, size[1] > 0 else { throw PreviewError.unsupportedScene }
-                        ctx.draw(tinted, in: CGRect(x: -size[0]/2, y: -size[1]/2, width: size[0], height: size[1]))
+                        let rect = try localRect(size)
+                        if cleanStaticLayers && layer.parents.isEmpty && layer.alpha == 1 && layer.blend == .normal &&
+                            angles[2] == 0 && layer.mask == nil,
+                           let (edge, strip) = StaticSceneLayout.edgeStrip(tinted, object: layer.object,
+                                  area: rect, origin: origin, scale: scale, canvas: CGSize(width: w,height: h)) {
+                            ctx.draw(edge, in: strip)
+                            if firstBand { report.clampedEdges += 1 }
+                        }
+                        ctx.draw(tinted, in: rect)
                     } else {
                         throw PreviewError.unsupportedScene
                     }

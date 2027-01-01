@@ -39,6 +39,7 @@ public struct ImageExportResult: Sendable, Equatable {
     /// 未能复制的图片及原因。
     public var failures: [String] = []
     public var skippedFiles: [String] = []
+    public internal(set) var sceneFilename: String?
 
     public internal(set) var filteredCount = 0
     public internal(set) var duplicateCount = 0
@@ -311,6 +312,7 @@ public enum ImageExporter {
                 }
                 try fileManager.moveItem(at: staging, to: target)
                 if let backup { try? fileManager.removeItem(at: backup) }
+                if source.isScenePreview { result.sceneFilename = target.lastPathComponent }
                 result.files.append(target.lastPathComponent)
                 if let digest { deduplication?.record(target, digest: digest) }
             } catch {

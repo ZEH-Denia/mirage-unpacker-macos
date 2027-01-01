@@ -97,8 +97,9 @@ struct StudioBridgeTests {
         var rules = ExportPreferences()
         rules.rules.largestOnly = true
         rules.quality = .original
+        rules.cleanStaticLayers = false
         app.applyExportPreferences(rules)
-        try await wait("preferences") { app.queue.batchRules.largestOnly && app.queue.sceneQuality == .original }
+        try await wait("preferences") { app.queue.batchRules.largestOnly && app.queue.sceneQuality == .original && !app.queue.cleanStaticLayers }
         app.settings.confirmBeforeStart = false
         app.requestExtraction(imageOnly:true,sceneImageContent:.parts)
         guard app.pendingConfirm != nil else { throw Assertion(detail:"filters must be visible before export") }
@@ -113,6 +114,7 @@ struct StudioBridgeTests {
         try await wait("filtered image output") {
             app.queue.activeCount == 0 && app.queue.jobs.first?.exportedImages?.files.count == 1
         }
+        try await wait("frozen static cleanup") { app.queue.jobs.first?.cleanStaticLayers == false }
         try await wait("queue details") { try await js("document.querySelector('.operation-job')?.textContent.includes('筛除') === true") }
         app.onlyXRay = true
         app.importWallpapers([pkg])

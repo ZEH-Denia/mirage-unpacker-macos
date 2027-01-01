@@ -305,6 +305,7 @@ final class AppModel: ObservableObject {
         }
         queue.batchRules = batch.rules
         queue.sceneQuality = batch.quality
+        queue.cleanStaticLayers = batch.cleanStaticLayers
         queue.configureRecovery(at: supportBase.appendingPathComponent("interrupted-jobs.json"))
         if queue.recoveryCount > 0 || queue.recoveryError != nil { nav = .queue }
 
@@ -842,6 +843,7 @@ final class AppModel: ObservableObject {
             preferencesError = nil
             queue.batchRules = next.rules
             queue.sceneQuality = next.quality
+            queue.cleanStaticLayers = next.cleanStaticLayers
             pendingConfirm = nil
             studioPanel = nil
         } catch { preferencesError = "无法写入导出设置，原文件已保留。" }
@@ -1088,7 +1090,7 @@ final class AppModel: ObservableObject {
         let verdictText: String
         switch job.state {
         case .succeeded: verdictText = "成功"
-        case .partial(let count): verdictText = "部分成功（\(count)）"
+        case .partial(let count): verdictText = job.staticImageNote != nil ? "已合成静态图" : "部分成功（\(count)）"
         case .failed(let message): verdictText = "失败：\(message)"
         default: verdictText = job.state.label
         }

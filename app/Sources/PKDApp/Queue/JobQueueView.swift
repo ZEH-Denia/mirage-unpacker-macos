@@ -251,7 +251,7 @@ struct JobRow: View {
         switch job.state {
         case .inspecting: return "准备中"
         case .running: return job.imageExportDestination == nil ? "解包中" : "导出中"
-        case .partial: return "部分完成"
+        case .partial: return job.staticImageNote == nil ? "部分完成" : "已合成静态图"
         case .failed: return "失败"
         default: return job.state.label
         }
@@ -262,6 +262,7 @@ struct JobRow: View {
         case .failed:
             return job.imageExportDestination == nil ? "解包失败，可以重试。" : "无法导出图片，可以重试。"
         case .partial:
+            if let note = job.staticImageNote { return note }
             return job.resultDirectory == nil ? "部分内容未能保存。" : "部分内容未能保存，可以查看已保存的结果。"
         case .succeeded where job.outputSummary == nil:
             return job.warnings.first
@@ -294,6 +295,14 @@ struct JobRow: View {
 }
 
 extension ExtractJob {
+    var staticImageNote: String? {
+        guard case .partial = state, report?.verdict == .success, warnings.count == 1,
+              let sceneReport, let result = exportedImages, result.failures.isEmpty,
+              let filename = result.sceneFilename, result.files.contains(filename) else { return nil }
+        if sceneReport.tileSummary != nil { return "整图已保存。拼接位置由接缝推断，请核对画面。" }
+        return "静态整图已保存。脚本、粒子和交互效果不随图片播放。"
+    }
+
     var outputSummary: String? {
         guard case .succeeded = state, let output = exportedImages, output.isEmpty else { return nil }
         if output.duplicateCount > 0 { return "已去重" }
@@ -304,6 +313,7 @@ extension ExtractJob {
     var exportDetails: [String] {
         var lines: [String] = []
         if let report = sceneReport { lines.append(report.summary) }
+        if let comparison = previewComparison { lines.append(comparison.summary + " · " + comparison.detail) }
         if let result = exportedImages {
             if result.filteredCount > 0 { lines.append("筛除 \(result.filteredCount) 张") }
             if result.duplicateCount > 0 { lines.append("去重 \(result.duplicateCount) 张") }

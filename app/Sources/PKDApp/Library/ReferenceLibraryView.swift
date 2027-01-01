@@ -496,7 +496,7 @@ struct ReferenceLibraryView: NSViewRepresentable {
                 scanning: model.isScanning, thumbnailRevision: thumbnailRevision, busy: model.isImporting,
                 exportTitle: model.extractionActionTitle,
                 jobs: jobs.map { TaskState(id: $0.id.uuidString, title: $0.item.title,
-                                           state: $0.outputSummary == nil ? stateName($0.state) : "filtered", label: $0.outputSummary ?? $0.state.label) },
+                                           state: $0.outputSummary == nil ? stateName($0.state) : "filtered", label: $0.staticImageNote == nil ? ($0.outputSummary ?? $0.state.label) : "已合成静态图") },
                 canExport: !model.extractableSelection.isEmpty && model.pendingConfirm == nil,
                 pendingConfirmation: model.pendingConfirm != nil, exportReceipt: exportReceipt,
                 confirmation: model.pendingConfirm.map {

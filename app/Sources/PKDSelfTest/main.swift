@@ -75,6 +75,36 @@ if CommandLine.arguments.contains("--batch") {
     catch { print("❌ \(error)"); exit(1) }
 }
 
+if CommandLine.arguments.contains("--puppet-upgrade") {
+    do { try await runPuppetUpgradeTests(); print("✅ PuppetUpgrade"); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--tile-stitch") {
+    do { try await runTileTests(); print("✅ Tile"); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--compare-preview") {
+    do { try await runComparisonTests(); print("✅ Comparison"); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--static-material") {
+    do { try await runStaticMaterialTests(); print("✅ StaticMaterial"); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--texture-frames") {
+    do { try await runStaticTextureFrameTests(); print("✅ StaticTextureFrame"); exit(0) }
+    catch { print("❌ \(error)"); exit(1) }
+}
+
+if CommandLine.arguments.contains("--scene-layout") {
+    do { try runSceneLayoutTests(); exit(0) }
+    catch { print("❌ \(error.localizedDescription)"); exit(1) }
+}
+
 if CommandLine.arguments.contains("--catalog") {
     do { try runCatalogTests(); exit(0) }
     catch { print("❌ \(error)"); exit(1) }

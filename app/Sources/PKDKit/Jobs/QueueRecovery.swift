@@ -18,6 +18,7 @@ struct QueueCheckpoint: Codable {
         let content: SceneImageContent?
         let policy: ImageConflictPolicy
         let quality: SceneRenderQuality
+        let cleanStaticLayers: Bool?
         let rules: BatchRules
         let batchID: UUID?
         let overwrite: Bool
@@ -43,6 +44,7 @@ struct QueueCheckpoint: Codable {
             content = job.imageExportDestination != nil ? job.sceneImageContent : nil
             policy = job.imageConflictPolicy
             quality = job.sceneQuality
+            cleanStaticLayers = job.cleanStaticLayers
             rules = job.batchRules
             batchID = job.batchOutputs?.id
             overwrite = job.request.overwrite
@@ -82,6 +84,7 @@ struct QueueCheckpoint: Codable {
             job.canonicalRoot = canonicalRoot
             job.targetKey = URL(fileURLWithPath: canonicalRoot).appendingPathComponent(output.lastPathComponent).path.lowercased()
             job.sceneQuality = quality
+            job.cleanStaticLayers = cleanStaticLayers ?? false
             job.batchRules = rules
             job.batchOutputs = outputs
             job.isResumed = wasRunning

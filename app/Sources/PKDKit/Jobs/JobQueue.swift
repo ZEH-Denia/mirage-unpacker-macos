@@ -8,6 +8,7 @@ public final class JobQueue: ObservableObject {
     @Published public private(set) var activeCount = 0
 
     public var batchRules = BatchRules()
+    public var cleanStaticLayers = true
     public var sceneQuality: SceneRenderQuality = .high
     @Published public private(set) var isPaused = false
     @Published public private(set) var recoveryCount = 0
@@ -159,6 +160,7 @@ public final class JobQueue: ObservableObject {
                 job.sceneImageContent = sceneImageContent ?? settings.sceneImageContent
             }
             job.sceneQuality = sceneQuality
+            job.cleanStaticLayers = cleanStaticLayers
             job.batchRules = batchRules
             job.batchOutputs = batch
             job.canonicalRoot = canonicalRoot.path
@@ -216,6 +218,7 @@ public final class JobQueue: ObservableObject {
         job.progressBox.update(job.progress)
         job.report = nil
         job.sceneReport = nil
+        job.previewComparison = nil
         job.automaticRetryCount = 0
         job.warnings = []
         job.xray = XRayLabelSummary()
@@ -382,7 +385,9 @@ public final class JobQueue: ObservableObject {
         }
         let mayContainScene = expected.map {
             let assessment = ExportAssessment(info: $0)
-            return assessment.hasSceneDescription || [.model, .layered].contains(assessment.kind)
+            if assessment.hasSceneDescription || [.model, .layered].contains(assessment.kind) { return true }
+            let extensions: Set<String> = ["jpg", "jpeg", "webp", "png"]
+            return $0.entries.lazy.filter { extensions.contains(($0.path as NSString).pathExtension.lowercased()) }.prefix(2).count == 2
         } ?? true
         let needsSceneCheck = imageExport && job.sceneImageContent != .parts &&
             (job.sceneImageContent == .complete || mayContainScene)
@@ -442,9 +447,10 @@ public final class JobQueue: ObservableObject {
                 logSink.append(jobID: jobID, text: "正在渲染实验性静态预览…", kind: .marker)
                 let workDirectory = job.request.outputDirectory
                 let quality = job.sceneQuality
+                let clean = job.cleanStaticLayers
                 let task = Task.detached(priority: .userInitiated) { () -> PreviewResult in
                     do {
-                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory, flattenSingleLayerAlpha: true, quality: quality)
+                        let outcome = try ExperimentalPuppetPreview.renderDetailed(in: workDirectory, flattenSingleLayerAlpha: true, quality: quality, cleanStaticLayers: clean)
                         return outcome.rendered ? .rendered(outcome.report) : .notNeeded(originalImage: outcome.originalImage, report: outcome.report)
                     } catch {
                         return .failed(error.localizedDescription)
@@ -462,7 +468,7 @@ public final class JobQueue: ObservableObject {
                 case .rendered(let report):
                     job.sceneReport = report
                     sceneImage = workDirectory.appendingPathComponent(ExperimentalPuppetPreview.outputName)
-                    warning = "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
+                    warning = report.tileSummary ?? "场景预览为实验性静态姿态（\(report.summary)）；脚本、时钟、粒子与动画未包含"
                 case .notNeeded(let originalImage, let report):
                     job.sceneReport = report
                     if job.sceneImageContent == .complete { sceneImage = originalImage }
@@ -548,6 +554,16 @@ public final class JobQueue: ObservableObject {
                 let result = await writer.value
                 imageWriteTasks[jobID] = nil
                 job.exportedImages = result
+                if job.state != .cancelling, let name = result.sceneFilename {
+                    let file = result.directory.appendingPathComponent(name)
+                    let item = job.item
+                    job.previewComparison = await Task.detached(priority: .utility) {
+                        PreviewComparison.compare(exported: file, preview: PreviewComparison.reference(for: item, in: work))
+                    }.value
+                    if let comparison = job.previewComparison {
+                        logSink.append(jobID: jobID, text: comparison.summary + " · " + comparison.detail, kind: .marker)
+                    }
+                }
                 if job.state == .cancelling {
                     if result.files.isEmpty {
                         finishCancellation(job, message: "写入图片时已取消")
