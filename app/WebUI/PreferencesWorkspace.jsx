@@ -1,8 +1,5 @@
 import { useEffect } from "react"
 import { GlassButton } from "./.reference/src/components/liquid-glass/glass-button"
-import { GlassSelect } from "./.reference/src/components/liquid-glass/glass-select"
-import { GlassTabs } from "./.reference/src/components/liquid-glass/glass-tabs"
-import { Switch } from "./.reference/src/components/liquid-glass/controls/Switch"
 
 const accessDetails = [
   ["素材目录与壁纸包", "PKD 会读取你选择的壁纸和预览图。有些壁纸会引用其他文件，PKD 也会读取这些文件。"],
@@ -30,23 +27,38 @@ function PreferenceRow({ row, firstRun, send }) {
     case "tabs":
       content = <>
         <span className="pref-row-title" aria-hidden="true">{row.title}</span>
-        <GlassTabs aria-label={row.title} size="sm"
-          options={row.options} value={row.value} onValueChange={set}/>
+        <div className="pref-segments" role="radiogroup" aria-label={row.title}>
+          {row.options.map(option => <label key={option.value}>
+            <input type="radio" name={row.id} value={option.value} disabled={row.disabled}
+              checked={row.value === option.value} onChange={() => set(option.value)}/>
+            <span>{option.label}</span>
+          </label>)}
+        </div>
       </>
       break
     case "select":
-      content = <>
-        <span className="pref-row-title" aria-hidden="true">{row.title}</span>
-        <GlassSelect className="pref-select" label={row.title} options={row.options}
-          value={row.value} menuWidth={184} staticPointerLight onValueChange={set}/>
-      </>
+      content = <label className="pref-selection">
+        <span className="pref-row-title">{row.title}</span>
+        <select value={row.value} disabled={row.disabled} onChange={e => set(e.target.value)}>
+          {row.options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </select>
+      </label>
       break
     case "toggle":
-      content = <div className="pref-switch">
-        <Switch label={row.title} labelSide="left" size="sm"
-          color={getComputedStyle(document.documentElement).getPropertyValue("--action-blue").trim()}
-          disabled={row.disabled} checked={row.checked} onChange={set}/>
-      </div>
+      content = <label className="pref-switch">
+        <span className="pref-row-title">{row.title}</span>
+        <input name={row.id} type="checkbox" role="switch" disabled={row.disabled}
+          checked={row.checked} onChange={e => set(e.target.checked)}/>
+      </label>
+      break
+    case "management":
+      content = <>
+        <div className="pref-folder-label">
+          <span className="pref-row-title">主素材库</span>
+          <span className="pref-folder-name" title={row.value}>{row.value}</span>
+        </div>
+        <GlassButton className="compact-pill" size="sm" disabled={row.disabled} onClick={() => send(row.id)}>{row.title}</GlassButton>
+      </>
       break
     case "count":
       content = <>
@@ -69,19 +81,9 @@ function PreferenceRow({ row, firstRun, send }) {
         <div className="pref-actions">
           <GlassButton className="compact-pill" size="sm" aria-label={`选择${row.title}`}
             onClick={() => folder("choose")}>选择…</GlassButton>
-          {row.folderAction && <GlassButton className="compact-pill" size="sm"
-            aria-label={`${row.folderAction === "restore" ? "恢复默认" : "打开"}${row.title}`}
-            onClick={() => folder(row.folderAction)}>{row.folderAction === "restore" ? "恢复默认" : "打开"}</GlassButton>}
+          {row.folderAction === "open" && <GlassButton className="compact-pill" size="sm"
+            aria-label={`打开${row.title}`} onClick={() => folder("open")}>打开</GlassButton>}
         </div>
-      </>
-      break
-    case "status":
-      content = <>
-        <span className="pref-row-title">{row.title}</span>
-        <span className="pref-status" role="status">
-          {row.tone && <span className="pref-status-dot" data-tone={row.tone} aria-hidden="true"/>}
-          {row.value}
-        </span>
       </>
       break
     case "action":
@@ -91,11 +93,11 @@ function PreferenceRow({ row, firstRun, send }) {
       </div>
       break
     case "note":
-      return <p className="pref-row pref-note" role={row.tone === "warning" ? "alert" : undefined}>{row.title}</p>
+      return <p className="pref-row pref-note" role="alert">{row.title}</p>
     default:
       return null
   }
-  return <div className="pref-row">
+  return <div className="pref-row" data-setting={row.id}>
     <div className="pref-row-body">{content}</div>
     {row.hint && <p className="pref-hint">{row.hint}</p>}
   </div>
@@ -103,12 +105,21 @@ function PreferenceRow({ row, firstRun, send }) {
 
 function Sections({ sections, firstRun = false, send }) {
   return <div className="pref-sections">
-    {sections.map(section => <section className="pref-section" key={section.id} aria-labelledby={`prefs-${section.id}`}>
-      <h2 id={`prefs-${section.id}`}>{section.title}</h2>
-      <div className="pref-section-body">
+    {sections.map(section => {
+      const body = <div className="pref-section-body">
         {section.rows.map(row => <PreferenceRow key={row.id} row={row} firstRun={firstRun} send={send}/>)}
       </div>
-    </section>)}
+      if (section.disclosureSummary) {
+        return <details key={section.id} className="pref-disclosure" data-section={section.id}>
+          <summary><strong>{section.title}</strong><span>{section.disclosureSummary}</span></summary>
+          {body}
+        </details>
+      }
+      return <section className="pref-section" key={section.id} aria-labelledby={`prefs-${section.id}`}>
+        <h2 id={`prefs-${section.id}`}>{section.title}</h2>
+        {body}
+      </section>
+    })}
   </div>
 }
 

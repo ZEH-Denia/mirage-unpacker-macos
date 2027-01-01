@@ -50,92 +50,46 @@ struct ExportContentPicker: View {
 
 private struct SettingsForm: View {
     @ObservedObject var settings: SettingsStore
-    let model: AppModel
+    @ObservedObject var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
     @StateObject private var loginItem = LoginItemSettings.shared
 
     var body: some View {
         Form {
-            appearanceSection
-
-            Section {
-                folderRow("素材库", folder: settings.libraryRoot) {
-                    Button("选择…") { chooseLibraryRoot() }
-                    Button("恢复默认") {
-                        settings.libraryRoot = LibraryScanner.defaultRoot
-                        model.refresh()
-                    }
-                }
-
-                folderRow("图片保存位置", folder: settings.imageExportRoot) {
-                    Button("选择…") { chooseImageRoot() }
-                    Button("打开") {
-                        try? FileManager.default.createDirectory(
-                            at: settings.imageExportRoot,
-                            withIntermediateDirectories: true
-                        )
-                        NSWorkspace.shared.open(settings.imageExportRoot)
-                    }
-                }
-            } header: { sectionTitle("文件夹", symbol: "folder") }
-
             Section {
                 ExportContentPicker(selection: $settings.sceneImageContent)
-                Picker("重复图片", selection: $settings.imageConflictPolicy) {
+            } header: { sectionTitle("每张壁纸的导出内容", symbol: "square.and.arrow.up") }
+
+            Section {
+                folderRow("图片保存位置", folder: settings.imageExportRoot) {
+                    Button("选择…") {
+                        ReferencePreferences.chooseImageFolder(model)
+                    }
+                    Button("打开") { ReferencePreferences.openImageFolder(model) }
+                }
+                Picker("同名图片", selection: $settings.imageConflictPolicy) {
                     ForEach(ImageConflictPolicy.allCases, id: \.self) { policy in
                         Text(policy.title).tag(policy)
                     }
                 }
-            } header: { sectionTitle("每张壁纸的导出内容", symbol: "square.and.arrow.up") }
-
-            Section {
-                Toggle("登录后自动启动", isOn: Binding(
-                    get: { loginItem.status == .enabled || loginItem.status == .requiresApproval },
-                    set: { loginItem.setEnabled($0) }
-                ))
-                .disabled(DevelopmentEnvironment.isDevelopment)
-                if loginItem.status == .requiresApproval {
-                    HStack {
-                        Text("需要在系统设置中允许后才会自动启动。")
-                            .font(.caption)
-                            .foregroundStyle(PKD.Palette.secondary)
-                        Button("打开登录项设置") { SMAppService.openSystemSettingsLoginItems() }
-                            .pkdPillButton()
-                            .controlSize(.small)
-                    }
-                }
-                if let error = loginItem.error {
-                    StatusTag(symbol: "exclamationmark.circle.fill", text: error, tint: .red)
-                }
-                Toggle("完成后在 Finder 中显示", isOn: $settings.openFinderWhenDone)
                 Toggle("导出前确认", isOn: $settings.confirmBeforeStart)
-                Stepper(
-                    "同时导出的任务数：\(settings.maxConcurrentJobs)",
-                    value: $settings.maxConcurrentJobs,
-                    in: 1...2
-                )
-                .onChange(of: settings.maxConcurrentJobs) { _, newValue in
-                    model.queue.concurrency = newValue
+                Toggle("整批完成后在 Finder 中显示", isOn: $settings.openFinderWhenDone)
+                if let problem = ReferencePreferences.exportProblem(in: model) {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("建议保持 1。处理大型壁纸时可能需要 2–3 GB 内存。")
-                    .font(.caption)
-                    .foregroundStyle(PKD.Palette.secondary)
-            } header: { sectionTitle("行为", symbol: "gearshape") }
+            } header: { sectionTitle("保存与确认", symbol: "folder") }
 
             Section {
-                LabeledContent("状态") {
-                    switch model.engineStatus {
-                    case .ok:
-                        StatusTag(symbol: "checkmark.circle.fill", text: "可以导出", tint: .green)
-                    case .missing:
-                        StatusTag(symbol: "xmark.circle.fill", text: "未找到", tint: .red)
-                    case .broken:
-                        StatusTag(symbol: "exclamationmark.triangle.fill", text: "暂时无法导出", tint: .orange)
-                    case .unknown:
-                        Text("检测中…").font(.caption).foregroundStyle(PKD.Palette.secondary)
-                    }
+                folderRow("主素材库", folder: settings.libraryRoot) {
+                    Button("管理素材库…") { model.openLibraryManagement() }
+                        .disabled(model.pendingConfirm != nil || model.exportGallery != nil || model.studioPanel != nil)
                 }
-            } header: { sectionTitle("引擎", symbol: "cpu") }
+            } header: { sectionTitle("素材库", symbol: "books.vertical") }
+
+            appearanceSection
+            advancedSection
         }
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
@@ -158,7 +112,7 @@ private struct SettingsForm: View {
             Text(label)
 
             Text(FileManager.default.displayName(atPath: folder.path))
-                .font(.caption)
+                .font(.callout)
                 .foregroundStyle(PKD.Palette.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -177,89 +131,67 @@ private struct SettingsForm: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    // MARK: - 外观
-
-    @ViewBuilder
     private var appearanceSection: some View {
-        Section {
+        DisclosureGroup {
             PKDChoicePicker(title: "主题", selection: $appearance.theme,
                             options: AppearanceSettings.Theme.allCases, label: \.label)
-
-            Picker("强调色", selection: $appearance.accent) {
-                ForEach(AppearanceSettings.Accent.allCases) { accent in
-                    Text(accent.label).tag(accent)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Picker("玻璃效果", selection: $appearance.glassMode) {
-                ForEach(AppearanceSettings.GlassMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Text(glassDescription)
-                .font(.caption)
-                .foregroundStyle(PKD.Palette.secondary)
-
-            PKDChoicePicker(title: "界面密度", selection: $appearance.density,
-                            options: AppearanceSettings.Density.allCases, label: \.label)
+            PKDChoicePicker(title: "素材库视图", selection: $appearance.libraryPresentation,
+                            options: AppearanceSettings.LibraryPresentation.allCases, label: \.label)
             PKDChoicePicker(title: "字号", selection: $appearance.fontScale,
                             options: AppearanceSettings.FontScale.allCases, label: \.label)
-
-            Picker("动效", selection: $appearance.motionMode) {
-                ForEach(AppearanceSettings.MotionMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Toggle("在网格显示预览图", isOn: $appearance.showThumbnails)
-
+            Toggle("玻璃效果", isOn: $appearance.glassEnabled)
+            Toggle("减弱动效", isOn: $appearance.reduceMotion)
+                .help("关闭后跟随系统设置。")
             HStack {
                 Spacer()
                 Button("恢复默认外观") { appearance.reset() }
                     .pkdPillButton()
                     .controlSize(.small)
             }
-        } header: { sectionTitle("外观", symbol: "slider.horizontal.3") }
-    }
-
-    private var glassDescription: String {
-        switch appearance.effectiveGlassMode {
-        case .native:
-            return "使用系统 Liquid Glass 绘制面板和透明按键。"
-        case .standard:
-            return "使用标准材质绘制面板和透明按键。"
-        case .off:
-            return "关闭半透明效果，全部改为不透明背景。"
+        } label: {
+            LabeledContent("外观", value: "\(appearance.libraryPresentation.label) · \(appearance.fontScale.label)字号")
         }
     }
 
-    private func chooseLibraryRoot() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "选择素材库"
-        panel.directoryURL = settings.libraryRoot
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.libraryRoot = url
-            model.refresh()
-        }
-    }
-
-    private func chooseImageRoot() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.prompt = "选择图片保存位置"
-        panel.directoryURL = settings.imageExportRoot
-        if panel.runModal() == .OK, let url = panel.url {
-            settings.imageExportRoot = url
+    private var advancedSection: some View {
+        DisclosureGroup {
+            PKDChoicePicker(title: "合成画质", selection: Binding(
+                get: { model.batch.quality },
+                set: { value in
+                    var next = model.batch
+                    next.quality = value
+                    model.applyExportPreferences(next)
+                }
+            ), options: SceneRenderQuality.allCases, label: \.title)
+            Text(model.batch.quality.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Toggle("修复渐变缺块并隐藏空白媒体控件", isOn: Binding(
+                get: { model.batch.cleanStaticLayers },
+                set: { on in
+                    var next = model.batch
+                    next.cleanStaticLayers = on
+                    model.applyExportPreferences(next)
+                }
+            )).help("仅影响静态整图，不改动原始素材。")
+            Stepper("同时导出的任务数：\(settings.maxConcurrentJobs)",
+                    value: $settings.maxConcurrentJobs, in: 1...2)
+                .onChange(of: settings.maxConcurrentJobs) { _, value in model.queue.concurrency = value }
+            Text("建议保持 1，降低大型壁纸的内存占用。")
+                .font(.callout).foregroundStyle(.secondary)
+            if loginItem.canDisable {
+                Button("取消登录时自动启动") { loginItem.disable() }
+                    .disabled(DevelopmentEnvironment.isDevelopment)
+            }
+            if let error = loginItem.error {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Button("打开诊断日志文件夹") { model.openDiagnosticLogs() }
+        } label: {
+            LabeledContent("高级", value: "\(model.batch.quality.title) · 任务数 \(settings.maxConcurrentJobs)")
         }
     }
 }
@@ -276,11 +208,14 @@ final class LoginItemSettings: ObservableObject {
         if current != status { status = current }
     }
 
-    func setEnabled(_ enabled: Bool) {
+    var canDisable: Bool { status == .enabled || status == .requiresApproval }
+
+    func disable() {
+        refresh()
+        guard canDisable, !DevelopmentEnvironment.isDevelopment else { return }
         error = nil
         do {
-            if enabled { try SMAppService.mainApp.register() }
-            else { try SMAppService.mainApp.unregister() }
+            try SMAppService.mainApp.unregister()
         } catch {
             self.error = "无法更改自动启动：\(error.localizedDescription)"
         }

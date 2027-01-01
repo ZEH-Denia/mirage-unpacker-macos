@@ -1,6 +1,5 @@
 import AppKit
 import PKDKit
-import ServiceManagement
 
 struct ReferencePreferencesSnapshot: Equatable, Encodable {
     struct Choice: Equatable, Encodable {
@@ -26,6 +25,7 @@ struct ReferencePreferencesSnapshot: Equatable, Encodable {
         let id: String
         let title: String
         let rows: [Row]
+        var disclosureSummary: String? = nil
     }
 
     let ready: Bool
@@ -56,7 +56,7 @@ final class ReferencePreferences {
 
     static func handle(action: String, payload: [String: Any], model: AppModel, appearance: AppearanceSettings) -> Bool {
         switch action {
-        case "prefSet", "prefFolder", "prefResetAppearance", "prefLoginSettings":
+        case "prefSet", "prefFolder", "prefResetAppearance", "prefManageLibraries", "prefDiagnostics", "disableLoginItem":
             guard model.isReady else { return true }
             switch action {
             case "prefSet":
@@ -64,15 +64,21 @@ final class ReferencePreferences {
                     setPreference(key, value: payload["value"], model: model, appearance: appearance)
                 }
             case "prefFolder":
-                if let folder = folder(in: payload), let intent = payload["intent"] as? String {
-                    applyFolderAction(intent, folder: folder, model: model)
+                guard folder(in: payload) == .images else { return true }
+                switch payload["intent"] as? String {
+                case "choose": chooseImageFolder(model)
+                case "open": openImageFolder(model)
+                default: break
                 }
             case "prefResetAppearance":
                 appearance.reset()
-            default:
-                if !DevelopmentEnvironment.isDevelopment, SMAppService.mainApp.status == .requiresApproval {
-                    SMAppService.openSystemSettingsLoginItems()
-                }
+            case "prefManageLibraries":
+                model.openLibraryManagement()
+            case "prefDiagnostics":
+                model.openDiagnosticLogs()
+            case "disableLoginItem":
+                LoginItemSettings.shared.disable()
+            default: break
             }
         case "firstRunSet", "firstRunFolder", "firstRunAdvance", "firstRunBack", "firstRunDecline":
             guard !model.isReady else { return true }
@@ -104,60 +110,63 @@ final class ReferencePreferences {
         let settings = model.settings
         let login = LoginItemSettings.shared
         login.refresh()
-        var behavior = [
-            toggle("loginItem", "登录后自动启动", login.status == .enabled || login.status == .requiresApproval,
-                   disabled: DevelopmentEnvironment.isDevelopment)
+        var advanced: [Row] = [
+            choice("quality", "合成画质", model.batch.quality, SceneRenderQuality.allCases,
+                   hint: model.batch.quality.detail, label: { $0.title }),
+            toggle("cleanStaticLayers", "修复渐变缺块并隐藏空白媒体控件", model.batch.cleanStaticLayers,
+                   hint: "仅影响静态整图，不改动原始素材。"),
+            Row(id: "maxConcurrentJobs", kind: "count", title: "同时导出的任务数",
+                count: settings.maxConcurrentJobs, hint: "建议保持 1，降低大型壁纸的内存占用。")
         ]
-        if login.status == .requiresApproval {
-            behavior.append(Row(id: "prefLoginSettings", kind: "action", title: "打开登录项设置",
-                                disabled: DevelopmentEnvironment.isDevelopment,
-                                hint: "需要在系统设置中允许后才会自动启动。"))
+        if login.canDisable {
+            advanced.append(Row(id: "disableLoginItem", kind: "action", title: "取消登录时自动启动",
+                                disabled: DevelopmentEnvironment.isDevelopment))
         }
         if let error = login.error {
-            behavior.append(Row(id: "loginError", kind: "note", title: error, tone: "warning"))
+            advanced.append(Row(id: "loginError", kind: "note", title: error, tone: "error"))
         }
-        behavior += [
-            toggle("openFinderWhenDone", "完成后在 Finder 中显示", settings.openFinderWhenDone),
+        advanced.append(Row(id: "prefDiagnostics", kind: "action", title: "打开诊断日志文件夹"))
+
+        var general: [Row] = [
+            folderRow(.images, url: settings.imageExportRoot, extra: "open"),
+            choice("imageConflictPolicy", "同名图片", settings.imageConflictPolicy,
+                   ImageConflictPolicy.allCases, kind: "select", label: { $0.title }),
             toggle("confirmBeforeStart", "导出前确认", settings.confirmBeforeStart),
-            Row(id: "maxConcurrentJobs", kind: "count", title: "同时导出的任务数",
-                count: settings.maxConcurrentJobs,
-                hint: "建议保持 1。处理大型壁纸时可能需要 2–3 GB 内存。")
+            toggle("openFinderWhenDone", "整批完成后在 Finder 中显示", settings.openFinderWhenDone)
         ]
-
-        let engine: (String, String?)
-        switch model.engineStatus {
-        case .ok: engine = ("可以导出", "success")
-        case .missing: engine = ("未找到", "error")
-        case .broken: engine = ("暂时无法导出", "warning")
-        case .unknown: engine = ("检测中…", nil)
+        if let problem = exportProblem(in: model) {
+            general.append(Row(id: "exportProblem", kind: "note", title: problem, tone: "error"))
         }
-
         return [
+            Section(id: "export", title: "每张壁纸的导出内容", rows: [
+                exportChoice(settings.sceneImageContent)
+            ]),
+            Section(id: "general", title: "保存与确认", rows: general),
+            Section(id: "libraries", title: "素材库", rows: [
+                Row(id: "prefManageLibraries", kind: "management", title: "管理素材库…",
+                    value: FileManager.default.displayName(atPath: settings.libraryRoot.path),
+                    disabled: model.pendingConfirm != nil || model.exportGallery != nil || model.studioPanel != nil)
+            ]),
             Section(id: "appearance", title: "外观", rows: [
                 choice("theme", "主题", appearance.theme, AppearanceSettings.Theme.allCases, label: { $0.label }),
-                choice("accent", "强调色", appearance.accent, AppearanceSettings.Accent.allCases, kind: "select", label: { $0.label }),
-                choice("glassMode", "玻璃效果", appearance.glassMode, AppearanceSettings.GlassMode.allCases,
-                       kind: "select", hint: glassDescription(appearance.glassMode), label: { $0.label }),
-                choice("density", "界面密度", appearance.density, AppearanceSettings.Density.allCases, label: { $0.label }),
+                choice("libraryPresentation", "素材库视图", appearance.libraryPresentation,
+                       AppearanceSettings.LibraryPresentation.allCases, label: { $0.label }),
                 choice("fontScale", "字号", appearance.fontScale, AppearanceSettings.FontScale.allCases, label: { $0.label }),
-                choice("motionMode", "动效", appearance.motionMode, AppearanceSettings.MotionMode.allCases, kind: "select", label: { $0.label }),
-                toggle("showThumbnails", "在网格显示预览图", appearance.showThumbnails),
+                toggle("glassEnabled", "玻璃效果", appearance.glassEnabled),
+                toggle("reduceMotion", "减弱动效", appearance.reduceMotion, hint: "关闭后跟随系统设置。"),
                 Row(id: "prefResetAppearance", kind: "action", title: "恢复默认外观")
-            ]),
-            Section(id: "folders", title: "文件夹", rows: [
-                folderRow(.library, url: settings.libraryRoot, extra: "restore"),
-                folderRow(.images, url: settings.imageExportRoot, extra: "open")
-            ]),
-            Section(id: "export", title: "每张壁纸的导出内容", rows: [
-                exportChoice(settings.sceneImageContent),
-                choice("imageConflictPolicy", "重复图片", settings.imageConflictPolicy,
-                       ImageConflictPolicy.allCases, kind: "select", label: { $0.title })
-            ]),
-            Section(id: "behavior", title: "行为", rows: behavior),
-            Section(id: "engine", title: "引擎", rows: [
-                Row(id: "engineStatus", kind: "status", title: "状态", value: engine.0, tone: engine.1)
-            ])
+            ], disclosureSummary: "\(appearance.libraryPresentation.label) · \(appearance.fontScale.label)字号"),
+            Section(id: "advanced", title: "高级", rows: advanced,
+                    disclosureSummary: "\(model.batch.quality.title) · 任务数 \(settings.maxConcurrentJobs)")
         ]
+    }
+
+    static func exportProblem(in model: AppModel) -> String? {
+        switch model.engineStatus {
+        case .missing: return "未找到解包引擎。请检查应用是否完整，或重新安装。"
+        case .broken: return "解包引擎无法运行。请查看高级设置中的诊断日志。"
+        case .ok, .unknown: return model.preferencesError
+        }
     }
 
     private static func firstRunSections(_ choices: SettingsStore.FirstRunChoices) -> [Section] {
@@ -192,24 +201,26 @@ final class ReferencePreferences {
         Row(id: id, kind: "toggle", title: title, checked: checked, disabled: disabled, hint: hint)
     }
 
-    private static func glassDescription(_ mode: AppearanceSettings.GlassMode) -> String {
-        switch mode {
-        case .native: return "使用液态玻璃绘制面板和透明按键。"
-        case .standard: return "使用标准材质绘制面板和透明按键。"
-        case .off: return "关闭半透明效果，全部改为不透明背景。"
-        }
-    }
-
     private static func setPreference(_ key: String, value: Any?, model: AppModel, appearance: AppearanceSettings) {
         let settings = model.settings
         switch key {
         case "theme": assign(value, on: appearance, at: \.theme)
-        case "accent": assign(value, on: appearance, at: \.accent)
-        case "glassMode": assign(value, on: appearance, at: \.glassMode)
-        case "density": assign(value, on: appearance, at: \.density)
+        case "glassEnabled": assignBool(value, on: appearance, at: \.glassEnabled)
+        case "libraryPresentation": assign(value, on: appearance, at: \.libraryPresentation)
         case "fontScale": assign(value, on: appearance, at: \.fontScale)
-        case "motionMode": assign(value, on: appearance, at: \.motionMode)
-        case "showThumbnails": assignBool(value, on: appearance, at: \.showThumbnails)
+        case "reduceMotion": assignBool(value, on: appearance, at: \.reduceMotion)
+        case "quality":
+            if let raw = value as? String, let mode = SceneRenderQuality(rawValue: raw), mode != model.batch.quality {
+                var next = model.batch
+                next.quality = mode
+                model.applyExportPreferences(next)
+            }
+        case "cleanStaticLayers":
+            if let on = value as? Bool, on != model.batch.cleanStaticLayers {
+                var next = model.batch
+                next.cleanStaticLayers = on
+                model.applyExportPreferences(next)
+            }
         case "sceneImageContent":
             if let next = exportChoiceValue(value), settings.sceneImageContent != next {
                 settings.sceneImageContent = next
@@ -221,10 +232,6 @@ final class ReferencePreferences {
             if let count = value as? Int, (1...2).contains(count), count != settings.maxConcurrentJobs {
                 settings.maxConcurrentJobs = count
                 model.queue.concurrency = count
-            }
-        case "loginItem":
-            if !DevelopmentEnvironment.isDevelopment, let enabled = value as? Bool {
-                LoginItemSettings.shared.setEnabled(enabled)
             }
         default: break
         }
@@ -263,22 +270,6 @@ final class ReferencePreferences {
             }
         }
 
-        @MainActor
-        func currentPath(in settings: SettingsStore) -> URL {
-            switch self {
-            case .library: return settings.libraryRoot
-            case .images: return settings.imageExportRoot
-            }
-        }
-
-        @MainActor
-        func setPath(_ url: URL, in settings: SettingsStore) {
-            switch self {
-            case .library: settings.libraryRoot = url
-            case .images: settings.imageExportRoot = url
-            }
-        }
-
         var initialPath: WritableKeyPath<SettingsStore.FirstRunChoices, URL> {
             switch self {
             case .library: return \.libraryRoot
@@ -296,25 +287,24 @@ final class ReferencePreferences {
             value: FileManager.default.displayName(atPath: url.path), folderAction: extra)
     }
 
-    private static func applyFolderAction(_ intent: String, folder: Folder, model: AppModel) {
-        let settings = model.settings
-        switch intent {
-        case "choose":
-            if let url = chooseFolder(folder, current: folder.currentPath(in: settings), createsDirectories: folder != .library) {
-                folder.setPath(url, in: settings)
-                if folder == .library { model.refresh() }
-            }
-        case "restore" where folder == .library:
-            settings.libraryRoot = DevelopmentEnvironment.root?.appendingPathComponent("Library") ?? LibraryScanner.defaultRoot
-            model.refresh()
-        case "open" where folder != .library:
-            let url = folder.currentPath(in: settings)
-            guard allowedFolder(url) else { return }
-            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            NSWorkspace.shared.open(url)
-        default:
-            break
+    static func chooseImageFolder(_ model: AppModel) {
+        if let url = chooseFolder(.images, current: model.settings.imageExportRoot, createsDirectories: true) {
+            model.settings.imageExportRoot = url
         }
+    }
+
+    static func openImageFolder(_ model: AppModel) {
+        let url = model.settings.imageExportRoot
+        guard allowedFolder(url) else { return }
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            if NSWorkspace.shared.open(url) { return }
+        } catch { /* Show the same recovery action for an offline or inaccessible location. */ }
+        let alert = NSAlert()
+        alert.messageText = "无法打开保存位置"
+        alert.informativeText = "请检查外置盘和访问权限，或选择其他文件夹。"
+        alert.addButton(withTitle: "好")
+        alert.runModal()
     }
 
     private static func chooseFolder(_ folder: Folder, current: URL, createsDirectories: Bool) -> URL? {

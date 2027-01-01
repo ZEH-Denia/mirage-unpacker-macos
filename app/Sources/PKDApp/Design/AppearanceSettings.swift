@@ -49,6 +49,12 @@ final class AppearanceSettings: ObservableObject {
         }
     }
 
+    enum LibraryPresentation: String, CaseIterable, Identifiable {
+        case grid, list
+        var id: String { rawValue }
+        var label: String { self == .grid ? "网格" : "列表" }
+    }
+
     enum Density: String, CaseIterable, Identifiable {
         case compact, standard
         var id: String { rawValue }
@@ -150,6 +156,22 @@ final class AppearanceSettings: ObservableObject {
         glassMode == .native && !Self.nativeGlassSupported ? .standard : glassMode
     }
 
+    /// Keep old raw preferences readable, including standard glass on older systems.
+    var glassEnabled: Bool {
+        get { glassMode != .off }
+        set { glassMode = newValue ? .native : .off }
+    }
+
+    var libraryPresentation: LibraryPresentation {
+        get { showThumbnails ? .grid : .list }
+        set { showThumbnails = newValue == .grid }
+    }
+
+    var reduceMotion: Bool {
+        get { motionMode != .system }
+        set { motionMode = newValue ? .reduced : .system }
+    }
+
     var accentColor: Color { accent.color }
 
     var nsAppearance: NSAppearance? {
@@ -234,14 +256,8 @@ final class AppearanceSettings: ObservableObject {
 
     /// 动效是否应当减弱
     func reducesMotion(system: Bool) -> Bool {
-        switch motionMode {
-        case .system: return system
-        case .reduced, .off: return true
-        }
+        system || reduceMotion
     }
-
-    /// 动效是否完全关闭
-    var motionDisabled: Bool { motionMode == .off }
 
     func applyTheme() {
         NSApp.appearance = nsAppearance
