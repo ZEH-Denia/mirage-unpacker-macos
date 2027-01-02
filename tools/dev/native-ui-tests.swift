@@ -106,6 +106,17 @@ struct NativeUITests {
             return host.fittingSize.width
         }
 
+        // A 900 pt window with a sidebar used to push Export into the overflow menu.
+        let layouts: [(CGFloat, Bool, LibraryToolbarLayout)] = [
+            (640.0, true, LibraryToolbarLayout.compact), (850.0 - 196, false, .compact),
+            (900.0 - 196, false, .text), (900.0 - 248, false, .compact),
+            (975.0 - 196, false, .standard), (1120.0 - 196, false, .wide),
+            (1120.0 - 248, false, .standard), (1120.0, true, .wide)
+        ]
+        for (span, hidden, expected) in layouts {
+            try expect(LibraryToolbarLayout(columnWidth: span, sidebarHidden: hidden) == expected,
+                       "toolbar presentation at \(span) points, hidden=\(hidden)")
+        }
         try expect(SceneImageContent.exportChoices == [.complete, .both], "two export choices")
         try expect(SceneImageContent.parts.exportChoice == .both, "migrate previous parts-only mode")
         try await render(FirstRunGuide(model: app), width: 820, height: 620, name: "setup")
@@ -142,6 +153,7 @@ struct NativeUITests {
         app.updateLibraries([a])
         try await wait("multiple sources") { !app.isScanning && app.items.count == 2 }
         try await render(RootView(), width: 1120, height: 750, name: "workspace")
+        try await render(RootView(), width: 900, height: 650, name: "text controls")
         try await render(RootView(), width: 640, height: 520, name: "compact")
         app.noteWindowWidth(640)
         try expect(app.compactDetailMode && app.columnVisibility == .detailOnly, "narrow layout")

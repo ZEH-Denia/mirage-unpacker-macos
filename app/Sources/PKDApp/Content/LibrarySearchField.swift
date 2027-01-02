@@ -5,9 +5,13 @@ import AppKit
 struct LibrarySearchField: View {
     @EnvironmentObject private var model: AppModel
     @State private var presented = false
+    let width: CGFloat?
 
     var body: some View {
-        if model.layout == .narrow {
+        if let width {
+            MacSearchField(text: $model.searchText, focusRequest: model.searchFocusRequest)
+                .frame(width: width)
+        } else {
             Button { presented = true } label: {
                 Label("搜索壁纸", systemImage: model.searchText.isEmpty ? "magnifyingglass" : "magnifyingglass.circle.fill")
             }
@@ -18,9 +22,6 @@ struct LibrarySearchField: View {
                     .padding(12)
             }
             .onChange(of: model.searchFocusRequest) { presented = true }
-        } else {
-            MacSearchField(text: $model.searchText, focusRequest: model.searchFocusRequest)
-                .frame(width: model.layout == .wide ? 208 : 152)
         }
     }
 }

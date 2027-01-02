@@ -2,11 +2,49 @@ import SwiftUI
 import AppKit
 import PKDKit
 
+/// Use the actual toolbar span, which changes when the sidebar is dragged or hidden.
+/// These tiers reserve space for the title, the inspector toggle and the split export
+/// button. Switching tiers does not depend on changes to the current selection.
+enum LibraryToolbarLayout: Equatable {
+    case compact, text, standard, wide
+
+    init(columnWidth: CGFloat, sidebarHidden: Bool) {
+        let available = columnWidth - (sidebarHidden ? 132 : 0)
+        switch available {
+        case ..<680: self = .compact
+        case ..<770: self = .text
+        case ..<900: self = .standard
+        default: self = .wide
+        }
+    }
+
+    var showsIcons: Bool { self == .standard || self == .wide }
+
+    var searchWidth: CGFloat? {
+        switch self {
+        case .compact: return nil
+        case .wide: return 208
+        case .text: return 136
+        case .standard: return 152
+        }
+    }
+
+    var titleLimit: CGFloat {
+        switch self {
+        case .compact: return 68
+        case .text: return 96
+        case .standard: return 106
+        case .wide: return 144
+        }
+    }
+}
+
 /// The window uses one native toolbar. Search remains a system search field, including ⌘F.
 @MainActor
 struct WorkspaceToolbar: ToolbarContent {
     @ObservedObject var model: AppModel
     @ObservedObject var appearance: AppearanceSettings
+    let layout: LibraryToolbarLayout
 
     var body: some ToolbarContent {
         if #available(macOS 26, *) {
@@ -36,10 +74,14 @@ struct WorkspaceToolbar: ToolbarContent {
                     Button("刷新素材库") { model.refresh() }.disabled(model.isScanning)
                     Button("管理素材库…") { model.openLibraryManagement() }
                 } label: {
-                    menuIcon("显示方式", symbol: appearance.showThumbnails ? "square.grid.2x2" : "list.bullet")
+                    toolLabel("视图", symbol: appearance.showThumbnails ? "square.grid.2x2" : "list.bullet")
                 }
                 .accessibilityLabel("显示方式")
+                .accessibilityIdentifier("library.view")
                 .help("切换网格或列表、调整缩略图大小")
+            }
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .automatic)
             }
             ToolbarItem(placement: .automatic) {
                 Menu {
@@ -63,34 +105,44 @@ struct WorkspaceToolbar: ToolbarContent {
                         Button("清除筛选") { model.clearLibraryFilters() }
                     }
                 } label: {
-                    menuIcon("排序与筛选", symbol: filtering ? "line.3.horizontal.decrease.circle.fill" : "slider.horizontal.3")
+                    toolLabel(layout == .wide ? "排序与筛选" : "筛选",
+                              symbol: filtering ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
                 }
                 .accessibilityLabel("排序与筛选")
-                .help(filtering ? "已应用筛选条件" : "排序与筛选")
+                .accessibilityValue(filtering ? "已筛选" : "全部")
+                .accessibilityIdentifier("library.filter")
+                .help(filtering ? "已应用筛选条件，点按修改或清除" : "调整排序、导出状态与 X-Ray 筛选")
+            }
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .automatic)
             }
             ToolbarItem(placement: .automatic) {
                 Toggle(isOn: $model.isMultiSelecting) {
-                    Label("多选", systemImage: model.isMultiSelecting ? "checkmark.circle.fill" : "checkmark.circle")
+                    toolLabel("多选", symbol: model.isMultiSelecting ? "checkmark.circle.fill" : "checkmark.circle")
                 }
                 .toggleStyle(.button)
-                .labelStyle(.iconOnly)
                 .help(model.isMultiSelecting ? "退出多选，保留已选壁纸" : "多选壁纸，点按即可勾选或取消")
                 .accessibilityLabel("多选壁纸")
                 .accessibilityIdentifier("library.multiSelect")
             }
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .automatic)
+            }
             ToolbarItem(placement: .automatic) {
                 Button { model.chooseLocalPackages() } label: {
-                    Label("导入壁纸包", systemImage: "folder.badge.plus")
+                    toolLabel("导入", symbol: "folder.badge.plus")
                 }
+                .accessibilityLabel("导入壁纸包")
+                .accessibilityIdentifier("library.import")
                 .disabled(model.isImporting)
                 .help("打开本地壁纸包 (⌘O)")
             }
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed, placement: .automatic)
-                ToolbarItem(placement: .automatic) { LibrarySearchField() }
+                ToolbarItem(placement: .automatic) { LibrarySearchField(width: layout.searchWidth) }
                 ToolbarSpacer(.fixed, placement: .primaryAction)
             } else {
-                ToolbarItem(placement: .automatic) { LibrarySearchField() }
+                ToolbarItem(placement: .automatic) { LibrarySearchField(width: layout.searchWidth) }
             }
             ToolbarItem(placement: .primaryAction) {
                 Button { model.toggleInspector() } label: {
@@ -117,16 +169,16 @@ struct WorkspaceToolbar: ToolbarContent {
         }
     }
 
-    // AppKit uses the symbol description for native menu buttons.
-    private func menuIcon(_ title: String, symbol: String) -> some View {
-        Label {
-            Text(title)
-        } icon: {
-            if let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: title) {
-                Image(nsImage: icon)
-            } else {
-                Image(systemName: symbol)
+    // At the smallest widths keep the verb visible instead of four unlabelled icons.
+    @ViewBuilder private func toolLabel(_ title: String, symbol: String) -> some View {
+        if !layout.showsIcons {
+            Text(title).lineLimit(1).fixedSize()
+        } else {
+            HStack(spacing: 5) {
+                Image(systemName: symbol).accessibilityHidden(true)
+                Text(title)
             }
+            .fixedSize()
         }
     }
 
@@ -139,8 +191,8 @@ struct WorkspaceToolbar: ToolbarContent {
         }
             .lineLimit(1)
             .truncationMode(.middle)
-            .frame(maxWidth: model.layout == .narrow ? 114 : 210, alignment: .leading)
-            .padding(.leading, 6)
+            .frame(maxWidth: model.nav.isLibrary ? layout.titleLimit : 210, alignment: .leading)
+            .padding(.leading, 12)
             .accessibilityAddTraits(.isHeader)
             .help(model.workspaceTitle)
     }

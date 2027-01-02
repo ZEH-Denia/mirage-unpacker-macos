@@ -110,7 +110,9 @@ struct WallpaperCard: View {
     }
 
     private var thumbnail: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
+        // One silhouette for the artwork, hover feedback and selection.
+        let outline = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return outline
             .fill(Color(nsColor: .quaternaryLabelColor).opacity(0.52))
             .aspectRatio(16.0/9.0, contentMode: .fit)
             .overlay {
@@ -124,7 +126,7 @@ struct WallpaperCard: View {
                         .font(.title2).foregroundStyle(.secondary)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .clipShape(outline)
             .overlay(alignment: .topTrailing) {
                 if isSelected || multiSelecting {
                     selectionMark.padding(8)
@@ -133,13 +135,9 @@ struct WallpaperCard: View {
             .overlay(alignment: .bottomLeading) { badges }
             .overlay {
                 if isSelected {
-                    // One clear gap, then a fine accent ring outside the artwork.
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .inset(by: -3)
-                        .stroke(Color.accentColor, lineWidth: contrast == .increased ? 3 : 2)
+                    outline.strokeBorder(Color.accentColor, lineWidth: contrast == .increased ? 3 : 2)
                 } else if hovering || contrast == .increased {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(.primary.opacity(contrast == .increased ? 0.7 : 0.2), lineWidth: 1)
+                    outline.strokeBorder(.primary.opacity(contrast == .increased ? 0.7 : 0.2), lineWidth: 1)
                 }
             }
     }

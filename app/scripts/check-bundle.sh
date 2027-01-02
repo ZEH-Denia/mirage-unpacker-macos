@@ -23,6 +23,12 @@ fingerprint() {
   (cd "$APP/Contents" && shasum -a 256 Info.plist MacOS/{PKD,repkg} _CodeSignature/CodeResources)
 }
 if [[ "$MODE" == record ]]; then
+  # AppKit picks its toolbar geometry using the SDK recorded by the linker.
+  # The active SDK and the deployment target are deliberately separate.
+  BUILD_INFO="$(xcrun vtool -show-build "$APP/Contents/MacOS/PKD")"
+  LINKED_SDK="$(awk '$1 == "sdk" {print $2; exit}' <<< "$BUILD_INFO")"
+  ACTIVE_SDK="$(xcrun --sdk macosx --show-sdk-version)"
+  [[ "${LINKED_SDK%%.*}" == "${ACTIVE_SDK%%.*}" ]] || fail "链接 SDK 与当前 SDK 不一致，请检查工具栏构建配置。"
   fingerprint > "$RECEIPT.new"
   mv "$RECEIPT.new" "$RECEIPT"
 else

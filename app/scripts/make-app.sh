@@ -21,7 +21,12 @@ fi
 
 echo "==> 编译 release"
 cd "$ROOT"
-swift build -c release --disable-sandbox --product PKD
+# Give both Swift and its Clang link driver the active SDK. Otherwise some
+# SwiftPM versions stamp the deployment target as the SDK and AppKit switches
+# the title bar to its legacy layout, offset from the actual sidebar divider.
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+swift build -c release --disable-sandbox --product PKD --sdk "$SDK" \
+  -Xswiftc -Xclang-linker -Xswiftc "-isysroot$SDK"
 
 if [ ! -x "$REPO/tools/bin/repkg" ]; then
   echo "缺少解包引擎 $REPO/tools/bin/repkg" >&2

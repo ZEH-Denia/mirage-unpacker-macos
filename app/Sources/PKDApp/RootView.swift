@@ -5,6 +5,8 @@ struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var appearance: AppearanceSettings
     @Environment(\.openSettings) private var openSettings
+    @State private var toolbarLayout = LibraryToolbarLayout.compact
+
     private var nativeWorkspace: some View {
         NavigationSplitView(columnVisibility: columnBinding) {
             NavigationSidebar()
@@ -18,7 +20,7 @@ struct RootView: View {
                 .navigationSplitViewColumnWidth(min: PKD.Size.contentMin, ideal: 760)
                 .background(Color(nsColor: .textBackgroundColor))
                 .navigationTitle(model.workspaceTitle)
-                .toolbar { WorkspaceToolbar(model: model, appearance: appearance) }
+                .toolbar { WorkspaceToolbar(model: model, appearance: appearance, layout: toolbarLayout) }
                 .inspector(isPresented: inspectorBinding) {
                     InspectorPanel()
                         .inspectorColumnWidth(
@@ -27,6 +29,9 @@ struct RootView: View {
                             max: PKD.Size.inspectorMax
                         )
                 }
+                .onGeometryChange(for: LibraryToolbarLayout.self) { [hidden = model.columnVisibility == .detailOnly] geometry in
+                    LibraryToolbarLayout(columnWidth: geometry.size.width, sidebarHidden: hidden)
+                } action: { toolbarLayout = $0 }
         }
         .navigationSplitViewStyle(.balanced)
         .tint(appearance.accentColor)
@@ -205,16 +210,14 @@ extension AppModel {
 /// Only notify the model when a resize crosses a layout threshold. The
 /// intermediate regions preserve the existing collapse/restore hysteresis.
 private enum WindowWidthRegion: Equatable {
-    case sidebarCollapsed, sidebarGap, narrow, medium, inspectorGap, wideGap, wide
+    case sidebarCollapsed, sidebarGap, medium, inspectorGap, wide
 
     init(width: CGFloat) {
         switch width {
         case ...PKD.Breakpoint.sidebarCollapse: self = .sidebarCollapsed
         case ..<PKD.Breakpoint.sidebarRestore: self = .sidebarGap
-        case ..<PKD.Breakpoint.tabMenu: self = .narrow
         case ...PKD.Breakpoint.inspectorCollapse: self = .medium
         case ..<PKD.Breakpoint.inspectorRestore: self = .inspectorGap
-        case ..<PKD.Breakpoint.tabIcons: self = .wideGap
         default: self = .wide
         }
     }
@@ -223,11 +226,9 @@ private enum WindowWidthRegion: Equatable {
         switch self {
         case .sidebarCollapsed: return PKD.Breakpoint.sidebarCollapse
         case .sidebarGap: return PKD.Breakpoint.sidebarCollapse + 1
-        case .narrow: return PKD.Breakpoint.sidebarRestore
-        case .medium: return PKD.Breakpoint.tabMenu
+        case .medium: return PKD.Breakpoint.sidebarRestore
         case .inspectorGap: return PKD.Breakpoint.inspectorCollapse + 1
-        case .wideGap: return PKD.Breakpoint.inspectorRestore
-        case .wide: return PKD.Breakpoint.tabIcons
+        case .wide: return PKD.Breakpoint.inspectorRestore
         }
     }
 }

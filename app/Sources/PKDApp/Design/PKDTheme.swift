@@ -36,8 +36,6 @@ enum PKD {
 
     /// 恢复阈值比折叠阈值高 40pt，避免在边界来回抖动。
     enum Breakpoint {
-        static let tabIcons: CGFloat = 1100
-        static let tabMenu: CGFloat = 900
         static let inspectorCollapse: CGFloat = 1020
         static let inspectorRestore: CGFloat = 1060
         static let sidebarCollapse: CGFloat = 780

@@ -266,13 +266,6 @@ final class AppModel: ObservableObject {
 
     // MARK: - 窗口布局
 
-    enum WindowLayout: String {
-        case wide, medium, narrow
-    }
-
-    /// 由窗口宽度推导的布局档位，驱动工具栏降级与页面自适应
-    @Published private(set) var layout: WindowLayout = .wide
-
     /// 窗口窄到放不下右侧检查器：此时详情改用弹出面板
     @Published private(set) var compactDetailMode = false
 
@@ -817,18 +810,6 @@ final class AppModel: ObservableObject {
 
     /// 窗口宽度变化时调用。只在跨断点时写状态，避免每帧刷新整棵视图树。
     func noteWindowWidth(_ width: CGFloat) {
-        let next: WindowLayout
-        if width >= PKD.Breakpoint.tabIcons {
-            next = .wide
-        } else if width >= PKD.Breakpoint.tabMenu {
-            next = .medium
-        } else {
-            next = .narrow
-        }
-        if next != layout {
-            layout = next
-        }
-
         // 窄窗放不下三栏：详情改用弹出面板（只在跨断点时写状态，避免拖动时每帧刷新）
         let compact = width <= PKD.Breakpoint.inspectorCollapse
         if compact != compactDetailMode {
