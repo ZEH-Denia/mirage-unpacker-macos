@@ -48,6 +48,19 @@ public struct ExportedImage: Identifiable, Sendable, Equatable {
         return index >= 2
     }
 
+    /// A fresh single-frame render already carries the actual canvas dimensions.
+    /// No need to enumerate the lease or reopen the PNG to recover them.
+    static func renderedStill(_ url: URL, report: ScenePreviewReport) throws -> ExportedImage {
+        let file = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey,
+                                                    .contentModificationDateKey])
+        guard file.isRegularFile == true, file.isSymbolicLink != true, let size = file.fileSize, size > 0,
+              report.outputWidth > 0, report.outputHeight > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return ExportedImage(url: url, width: report.outputWidth, height: report.outputHeight,
+                             bytes: Int64(size), isScenePreview: true, modifiedAt: file.contentModificationDate ?? .distantPast)
+    }
+
     /// Read metadata only; image pixels are decoded lazily by the gallery.
     public static func scan(directory: URL, includeProjectPreview: Bool = false) throws -> [ExportedImage] {
         let fm = FileManager.default

@@ -200,9 +200,8 @@ public enum ExperimentalPuppetPreview {
             let stem = file.hasSuffix(".tex") ? String(file.dropLast(4)) : file
             if let collect {
                 let raw = try safeURL(stem + ".tex")
-                guard (try? raw.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
-                    throw PreviewError.missingTexture(stem + ".tex")
-                }
+                // At planning time these URLs can refer to indexed ranges that
+                // have not been written yet. The extractor validates every match.
                 collect(raw)
                 return raw
             }

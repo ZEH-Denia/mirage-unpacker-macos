@@ -162,6 +162,10 @@ struct NativeUITests {
         let gridArt = ThumbnailLoader.gridThumbnail(for: bank.previewURL!, maxPixel: 512)
         let smaller = ThumbnailLoader.gridThumbnail(for: bank.previewURL!, maxPixel: 256)
         try expect(gridArt != nil && gridArt === smaller, "reuse larger grid thumbnails")
+        try expect(art === gridArt, "cover and gallery reuse a native-size first frame")
+        ThumbnailLoader.clearCache()
+        let reloaded = ThumbnailLoader.gridThumbnail(for: bank.previewURL!, maxPixel: 512)
+        try expect(reloaded?.width == 1 && reloaded?.height == 1, "correct thumbnail after cache purge")
         let cachedIndex = PackageInfoCache(directory: home.appendingPathComponent("info"))
         func openBank(_ purpose: PackagePreview.Purpose, quality: SceneRenderQuality = .high) async throws -> PackagePreview {
             try await PackagePreview.open(item: bank, engineURL: app.queue.engineURL,
@@ -169,6 +173,8 @@ struct NativeUITests {
                                           packageInfoCache: cachedIndex)
         }
         let fast = try await openBank(.display)
+        let warmedByEngine = await cachedIndex.load(for: bank.pkgURL!)
+        try expect(warmedByEngine == nil, "standard indexed bank avoids separate engine inspection")
         let warm = try await openBank(.display)
         let full = try await openBank(.allAssets)
         try expect(fast.deferredAssets && fast.images.count == 1 && warm.deferredAssets, "static dependency-only render")
@@ -176,13 +182,26 @@ struct NativeUITests {
         guard let firstScene = fast.sceneURL, let reusedScene = warm.sceneURL, let allScene = full.sceneURL else {
             throw Assertion(detail: "expected a scene from every preview path")
         }
+        let retained = try fm.contentsOfDirectory(atPath: firstScene.deletingLastPathComponent().path)
+        try expect(retained == [firstScene.lastPathComponent], "display lease retains only the rendered scene")
         let png = try Data(contentsOf: firstScene)
         let warmPNG = try Data(contentsOf: reusedScene)
         let fullPNG = try Data(contentsOf: allScene)
         try expect(png == warmPNG && png == fullPNG, "static, cached and full outputs match")
+        PackagePreview.clearStillCache()
+        try expect(try Data(contentsOf: reusedScene) == png, "clearing the cache preserves active previews")
         let original = try await openBank(.display, quality: .original)
         try expect(original.images.first?.image?.width == 100, "cache respects requested quality")
         let oldSource = bankFolder.appendingPathComponent("scene.pkg")
+        // A trailing payload outside the declared ranges must invalidate both
+        // the previously cached still and the indexed shortcut. The normal
+        // engine can either reject the package or validate and extract it.
+        var altered = try Data(contentsOf: oldSource)
+        altered.append(0)
+        try altered.write(to: oldSource, options: .atomic)
+        let fallback = try? await openBank(.display, quality: .original)
+        let checked = await cachedIndex.load(for: oldSource)
+        try expect(fallback == nil || checked != nil, "unclaimed payload forces full engine validation")
         try fm.removeItem(at: oldSource)
         try fm.copyItem(at: pkg, to: oldSource)
         let replaced = try await openBank(.display)

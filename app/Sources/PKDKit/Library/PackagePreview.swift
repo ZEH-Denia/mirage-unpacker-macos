@@ -26,6 +26,9 @@ public final class PackagePreview: @unchecked Sendable {
         public let xray: URL
     }
 
+    /// The app can shed its compressed PNG cache without invalidating open previews.
+    public static func clearStillCache() { StaticSceneExtraction.clearCache() }
+
     public enum Purpose: Sendable { case allAssets, display }
     /// Display-only scenes never supply truncated animation files to the asset picker.
     public let deferredAssets: Bool
@@ -100,9 +103,15 @@ public final class PackagePreview: @unchecked Sendable {
         let result = try await withTaskCancellationHandler {
             onStage("读取包内目录…")
             let info: PkgInfo
-            switch await session.info(for: package) {
-            case .failure(let error): throw Failure(error.message)
-            case .success(let value): info = value
+            let index = purpose == .display ? try? ScenePackageIndex(package: package, identity: identity) : nil
+            if let index {
+                info = index.info
+            } else {
+                try Task.checkCancellation()
+                switch await session.info(for: package) {
+                case .failure(let error): throw Failure(error.message)
+                case .success(let value): info = value
+                }
             }
             try Task.checkCancellation()
             guard !info.entries.isEmpty else { throw Failure("这个包中没有可预览的条目。") }
@@ -115,7 +124,8 @@ public final class PackagePreview: @unchecked Sendable {
             let prepared: StaticSceneExtraction?
             if purpose == .display {
                 prepared = try? await StaticSceneExtraction.prepare(session: session, request: request, info: info,
-                                                                   quality: quality, clean: cleanStaticLayers, stage: onStage)
+                                                                   quality: quality, clean: cleanStaticLayers,
+                                                                   index: index, stage: onStage)
             } else {
                 prepared = nil
             }
@@ -131,17 +141,28 @@ public final class PackagePreview: @unchecked Sendable {
             try Task.checkCancellation()
             guard report.verdict.isSuccess else { throw Failure(report.failureMessage) }
             guard identity == PackageInfoCache.fingerprint(for: package) else { throw Failure("壁纸包已变化，请重新预览。") }
-            var warnings = report.warnings
-            onStage("正在检查场景…")
-            let layers = prepared == nil ? XRayAnalyzer.analyze(outputDirectory: work) : []
             let root = work.standardizedFileURL.resolvingSymlinksInPath()
-            var sceneURL: URL?
-            var summary = "未找到可合成的场景图层"
             let renderedURL = root.appendingPathComponent(ExperimentalPuppetPreview.outputName)
             if let prepared {
-                sceneURL = renderedURL
-                summary = prepared.scene.summary
-            } else if let (still, details) = ImageExporter.soleStill(in: root, expected: report.verdict == .success ? info : nil,
+                let image = try ExportedImage.renderedStill(renderedURL, report: prepared.scene)
+                let asset = Asset(kind: .image, path: renderedURL.lastPathComponent, bytes: image.bytes,
+                                  image: image, frames: 1, role: "场景整图")
+                let reference = PreviewComparison.reference(for: item, in: root)
+                if reference != nil { onStage("对比自带预览与整图…") }
+                let comparison = PreviewComparison.compare(exported: renderedURL, preview: reference)
+                try Task.checkCancellation()
+                return PackagePreview(lease: temp, engine: engineURL, package: package, fingerprint: identity,
+                                      info: info, title: item.title, images: [asset], pairs: [], layerCount: 0,
+                                      summary: prepared.scene.summary, warnings: report.warnings,
+                                      comparison: comparison, referenceURL: reference, sceneURL: renderedURL,
+                                      deferredAssets: true)
+            }
+            var warnings = report.warnings
+            onStage("正在检查场景…")
+            let layers = XRayAnalyzer.analyze(outputDirectory: work)
+            var sceneURL: URL?
+            var summary = "未找到可合成的场景图层"
+            if let (still, details) = ImageExporter.soleStill(in: root, expected: report.verdict == .success ? info : nil,
                                                                quality: quality) {
                 sceneURL = still
                 summary = details.summary
@@ -171,7 +192,6 @@ public final class PackagePreview: @unchecked Sendable {
             try Task.checkCancellation()
             onStage("读取图片尺寸与 X-Ray 图层…")
             let files = try ExportedImage.scan(directory: root, includeProjectPreview: true)
-                .filter { prepared == nil || $0.url.lastPathComponent == ExperimentalPuppetPreview.outputName }
             // Foundation may enumerate /private/var while returning /var for the same root.
             let prefix = StorageScanner.canonicalPath(root) + "/"
             let relative = try files.map { file -> (ExportedImage, String) in
@@ -207,7 +227,7 @@ public final class PackagePreview: @unchecked Sendable {
                                   title: item.title, images: images, pairs: pairs, layerCount: layers.count,
                                   summary: summary, warnings: warnings,
                                   comparison: comparison, referenceURL: referenceURL, sceneURL: sceneURL,
-                                  deferredAssets: prepared != nil)
+                                  deferredAssets: false)
         } onCancel: { session.cancelImmediately() }
         handedOff = true
         return result

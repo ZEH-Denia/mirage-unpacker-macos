@@ -29,13 +29,14 @@ public struct PreviewComparison: Codable, Equatable, Sendable {
     /// 只指比较时采用居中裁切假设，不修改导出图，也不推断作者实际采用的裁切方式。
     public let centerCropped: Bool
 
+    static let referenceNames = ["preview.jpg", "preview.jpeg", "preview.png", "preview.gif", "preview.webp"]
+
     /// 限定在当前作品目录内。部分归档把预览放在包内，恢复的任务也可能没有 previewURL。
     public static func reference(for item: WallpaperItem, in decodedDirectory: URL? = nil) -> URL? {
-        let names = ["preview.jpg", "preview.jpeg", "preview.png", "preview.gif", "preview.webp"]
         for folder in [item.folderURL, decodedDirectory].compactMap({ $0 }) {
             let parent = StorageScanner.canonicalPath(folder)
             guard !parent.isEmpty, parent != "/" else { continue }
-            var files = names.map { folder.appendingPathComponent($0) }
+            var files = referenceNames.map { folder.appendingPathComponent($0) }
             if folder == item.folderURL, let declared = item.previewURL { files.insert(declared, at: 0) }
             for file in files {
                 guard file.isFileURL,
