@@ -13,8 +13,9 @@ fail() { echo "$1" >&2; exit 1; }
 [[ "$(plutil -extract CFBundleShortVersionString raw "$PLIST")" == "$VERSION" ]] || fail "应用版本与打包版本不符"
 [[ "$(plutil -extract CFBundleVersion raw "$PLIST")" == "$BUILD" ]] || fail "应用构建号不符"
 ARCH="${PKD_ARCH:-$(uname -m)}"
+# Xcode 26 lipo treats every argument after -verify_arch as an architecture.
 for bin in PKD repkg; do
-  lipo -verify_arch "$ARCH" "$APP/Contents/MacOS/$bin" || fail "$bin 不支持 $ARCH"
+  lipo "$APP/Contents/MacOS/$bin" -verify_arch "$ARCH" || fail "$bin 不支持 $ARCH"
 done
 codesign --verify --deep --strict "$APP"
 bash "$ROOT/scripts/check-release-paths.sh" "$APP/Contents/MacOS/PKD"
