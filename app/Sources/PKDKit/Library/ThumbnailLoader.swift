@@ -20,31 +20,45 @@ public enum ThumbnailLoader {
         load(url, maxPixel: maxPixel, forGrid: true)
     }
 
-    private static func load(_ url: URL, maxPixel: Int, forGrid: Bool) -> CGImage? {
+    /// A poster may be used before the package opens. Enforce the original
+    /// source-size limit, even on cache hits, without opening the GIF twice.
+    public static func previewArtwork(for url: URL) -> CGImage? {
+        load(url, maxPixel: 1280, forGrid: false, requireSafeSource: true)
+    }
+
+    public static func clearCache() {
+        cache.removeAll()
+    }
+
+    private static func load(_ url: URL, maxPixel: Int, forGrid: Bool, requireSafeSource: Bool = false) -> CGImage? {
         guard maxPixel > 0, !Task.isCancelled else { return nil }
-        let sizeKey = forGrid ? "grid" : String(maxPixel)
-        let key = "\(url.path)|\(sizeKey)|\(modificationStamp(of: url))" as NSString
-        if let cached = cache.value(for: key, minimumRequest: maxPixel) {
+        let key = "\(url.path)|\(modificationStamp(of: url))" as NSString
+        if let cached = cache.value(for: key, maxPixel: maxPixel, forGrid: forGrid, requireSafeSource: requireSafeSource) {
             return cached
         }
 
-        guard !Task.isCancelled, let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
-            return nil
+        return autoreleasepool {
+            guard !Task.isCancelled,
+                  let source = CGImageSourceCreateWithURL(url as CFURL,
+                        [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+            let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+            let safeSource = (1...16_384).contains(width) && (1...16_384).contains(height)
+                && width * height <= 134_000_000
+            guard !requireSafeSource || safeSource, !Task.isCancelled else { return nil }
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+                  !Task.isCancelled else { return nil }
+            let native = width > 0 && height > 0 && max(width, height) <= max(image.width, image.height)
+            cache.store(image, for: key, requestedPixels: maxPixel, native: native, safeSource: safeSource)
+            return image
         }
-
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-
-        guard !Task.isCancelled, let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-            return nil
-        }
-
-        cache.store(image, for: key, requestedPixels: maxPixel)
-        return image
     }
 
     private static func modificationStamp(of url: URL) -> String {
@@ -56,30 +70,42 @@ public enum ThumbnailLoader {
     }
 }
 
-final class ThumbnailCache: @unchecked Sendable {
-    private let cache = NSCache<NSString, CGImageBox>()
+private final class ThumbnailCache: @unchecked Sendable {
+    private final class Entry {
+        let image: CGImage
+        let requestedPixels: Int
+        let native: Bool
+        let safeSource: Bool
+
+        init(image: CGImage, requestedPixels: Int, native: Bool, safeSource: Bool) {
+            self.image = image
+            self.requestedPixels = requestedPixels
+            self.native = native
+            self.safeSource = safeSource
+        }
+    }
+
+    // One hot raster per file version. Visible cells keep their own reference.
+    // This budget controls off-screen reuse, not the pixels shown on Retina displays.
+    private let cache = NSCache<NSString, Entry>()
 
     init() {
-        cache.totalCostLimit = 64 * 1024 * 1024
-        cache.countLimit = 256
+        cache.totalCostLimit = 24 * 1024 * 1024
+        cache.countLimit = 128
     }
 
-    func value(for key: NSString, minimumRequest: Int) -> CGImage? {
-        guard let box = cache.object(forKey: key), box.requestedPixels >= minimumRequest else { return nil }
-        return box.image
+    func value(for key: NSString, maxPixel: Int, forGrid: Bool, requireSafeSource: Bool) -> CGImage? {
+        guard let entry = cache.object(forKey: key), !requireSafeSource || entry.safeSource,
+              entry.native || entry.requestedPixels >= maxPixel else { return nil }
+        let longestSide = max(entry.image.width, entry.image.height)
+        guard longestSide <= maxPixel || (forGrid && longestSide <= 1280) else { return nil }
+        return entry.image
     }
 
-    func store(_ image: CGImage, for key: NSString, requestedPixels: Int) {
-        let cost = image.bytesPerRow * image.height
-        cache.setObject(CGImageBox(image: image, requestedPixels: requestedPixels), forKey: key, cost: cost)
+    func store(_ image: CGImage, for key: NSString, requestedPixels: Int, native: Bool, safeSource: Bool) {
+        let entry = Entry(image: image, requestedPixels: requestedPixels, native: native, safeSource: safeSource)
+        cache.setObject(entry, forKey: key, cost: image.bytesPerRow * image.height)
     }
-}
 
-final class CGImageBox {
-    let image: CGImage
-    let requestedPixels: Int
-    init(image: CGImage, requestedPixels: Int) {
-        self.image = image
-        self.requestedPixels = requestedPixels
-    }
+    func removeAll() { cache.removeAllObjects() }
 }

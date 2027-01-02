@@ -1,24 +1,17 @@
 import AppKit
-import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import PKDKit
 
-/// Decode only a bounded first frame. A separate reader lets this image appear even
+/// Read a bounded first frame. A separate reader lets this image appear even
 /// while a previous wallpaper is still unwinding a full-size ImageIO request.
 actor PreviewArtwork {
     static let shared = PreviewArtwork()
 
     func load(for item: WallpaperItem) -> CGImage? {
         guard !Task.isCancelled, let file = PreviewComparison.reference(for: item),
-              (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false,
-              let source = CGImageSourceCreateWithURL(file as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-              let width = properties[kCGImagePropertyPixelWidth] as? Int,
-              let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              (1...16_384).contains(width), (1...16_384).contains(height),
-              width * height <= 134_000_000, !Task.isCancelled else { return nil }
-        return ThumbnailLoader.thumbnail(for: file, maxPixel: 1280)
+              (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false else { return nil }
+        return ThumbnailLoader.previewArtwork(for: file)
     }
 }
 

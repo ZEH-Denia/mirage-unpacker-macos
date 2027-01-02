@@ -114,9 +114,7 @@ struct DetailInspector: View {
                 .font(.caption)
                 .foregroundStyle(PKD.Palette.secondary)
         } else if model.canExportSceneImages(for: item),
-                  let pkg = item.pkgURL,
-                  let info = model.infoCache[pkg.path] {
-            let kind = ExportAssessment(info: info).kind
+                  let kind = model.exportAssessment(for: item)?.kind {
             if kind == .model || kind == .layered {
                 Text("导出的整图是静态图片，画面可能与播放时不同。")
                     .font(.caption)
@@ -152,19 +150,15 @@ struct DetailInspector: View {
     }
 }
 
-final class PreviewState: ObservableObject {
-    @Published var image: NSImage?
-}
-
 /// 预览图也走降采样，避免把 8K 原图读进内存。
 struct AsyncPreview: View {
     let url: URL
-    @StateObject private var state = PreviewState()
+    @State private var image: CGImage?
 
     var body: some View {
         Group {
-            if let image = state.image {
-                Image(nsImage: image)
+            if let image {
+                Image(decorative: image, scale: 1)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
             } else {
@@ -172,11 +166,12 @@ struct AsyncPreview: View {
             }
         }
         .task(id: url) {
-            let loaded = await Task.detached(priority: .userInitiated) { () -> NSImage? in
-                guard let cg = ThumbnailLoader.thumbnail(for: url, maxPixel: 1024) else { return nil }
-                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            }.value
-            if !Task.isCancelled { state.image = loaded }
+            let task = Task.detached(priority: .userInitiated) {
+                ThumbnailLoader.thumbnail(for: url, maxPixel: 1024)
+            }
+            let loaded = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            if !Task.isCancelled { image = loaded }
         }
+        .onDisappear { image = nil }
     }
 }

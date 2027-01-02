@@ -404,5 +404,6 @@ private struct ComparisonStill: View {
             image = result
             failed = result == nil
         }
+        .onDisappear { image = nil }
     }
 }

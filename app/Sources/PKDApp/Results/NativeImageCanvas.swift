@@ -6,7 +6,7 @@ import PKDKit
 private actor PreviewPixelReader {
     static let shared = PreviewPixelReader()
     func read(_ url: URL, in directory: URL) throws -> GalleryPixelImage {
-        try GalleryPixelImage.read(url, in: directory, allowReducedPreview: true)
+        try autoreleasepool { try GalleryPixelImage.read(url, in: directory, allowReducedPreview: true) }
     }
 }
 

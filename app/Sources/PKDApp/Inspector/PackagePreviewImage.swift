@@ -1,3 +1,4 @@
+import AppKit
 import PKDKit
 import ImageIO
 import SwiftUI
@@ -29,6 +30,7 @@ struct PackagePreviewThumbnail: View {
             let result = await PreviewThumbnails.shared.thumbnail(url)
             if !Task.isCancelled { thumbnail = result }
         }
+        .onDisappear { thumbnail = nil }
     }
 }
 
@@ -44,6 +46,10 @@ private actor PreviewFrames {
     init(url: URL) { self.url = url }
 
     func frame(at index: Int, animated: Bool) -> Frame? {
+        autoreleasepool { decode(at: index, animated: animated) }
+    }
+
+    private func decode(at index: Int, animated: Bool) -> Frame? {
         guard !Task.isCancelled, let source else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -69,6 +75,7 @@ struct PackagePreviewImage: View {
     @State private var image: CGImage?
     @State private var frameIndex = 0
     @State private var playing = false
+    @State private var obscured = false
     @State private var failed = false
 
     var body: some View {
@@ -97,10 +104,18 @@ struct PackagePreviewImage: View {
         }
         .onAppear { playing = frames > 1 && !reduceMotion && !systemReduceMotion }
         .onChange(of: reduceMotion || systemReduceMotion) { _, reduce in if reduce { playing = false } }
-        .task(id: playing) {
+        .onDisappear { image = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeOcclusionStateNotification)) { _ in
+            obscured = !NSApp.occlusionState.contains(.visible)
+        }
+        .task(id: obscured ? nil : playing) {
+            // Pause a hidden animation without losing the requested play state or
+            // decoding the same frame again just to display the paused image.
+            guard !obscured else { return }
+            let animate = playing && frames > 1
+            if !animate && image != nil { return }
             let stream = PreviewFrames(url: url)
             var index = frameIndex
-            let animate = playing && frames > 1
             repeat {
                 let clock = ContinuousClock()
                 let start = clock.now

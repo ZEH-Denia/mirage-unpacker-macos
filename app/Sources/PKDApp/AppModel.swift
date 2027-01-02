@@ -108,8 +108,20 @@ final class AppModel: ObservableObject {
     @Published var isMultiSelecting = false
     /// 窄窗放不下检查器时，用这个弹详情
     @Published var isDetailSheetPresented = false
-    @Published var infoCache: [String: PkgInfo] = [:]
-    @Published var loadingInfo: Set<String> = []
+    /// The gallery and inspector only use small summaries. Bound the recent raw
+    /// indexes independently of the number of packages in the library.
+    private struct PackageSummary: Sendable {
+        let hasXRay: Bool
+        let assessment: ExportAssessment
+        init(_ info: PkgInfo) {
+            hasXRay = info.entries.contains { $0.path.lowercased().contains("xray") }
+            assessment = ExportAssessment(info: info)
+        }
+    }
+    private var packageSummaries: [String: PackageSummary] = [:]
+    private(set) var infoCache: [String: PkgInfo] = [:]
+    private var recentInfoKeys: [String] = []
+    private var retainedEntryCount = 0
     @Published var engineStatus: EngineStatus = .unknown
     @Published var isScanning = false
     @Published private(set) var thumbnailRevision: UInt64 = 0
@@ -275,6 +287,7 @@ final class AppModel: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private var prefetchTask: Task<Void, Never>?
+    private var prefetchIDs: [String] = []
     private var infoLoadTasks: [String: Task<Void, Never>] = [:]
 
     init(defaults: UserDefaults = .standard) {
@@ -403,6 +416,7 @@ final class AppModel: ObservableObject {
                 .store(in: &cancellables)
         }
 
+        observeMemoryBudget()
         bootstrapEngine()
         refresh()
         if !DevelopmentEnvironment.isDevelopment { runSmokeExtractionIfRequested() }
@@ -1027,6 +1041,7 @@ final class AppModel: ObservableObject {
         guard let item = previewItem else { return }
         previewItem = nil
         previewOrder.removeAll()
+        resumePrefetch()
         if selection.count <= 1, visibleIndex(of: item.id) != nil {
             selection = [item.id]
             selectionAnchor = item.id
@@ -1115,8 +1130,8 @@ final class AppModel: ObservableObject {
             self.prefetchTask?.cancel()
             for task in self.infoLoadTasks.values { task.cancel() }
             self.infoLoadTasks.removeAll()
-            self.loadingInfo.removeAll()
-            self.infoCache.removeAll()
+            self.packageSummaries.removeAll()
+            self.dropRawIndexes()
             self.items = combined
             if self.sort == order && combined.count == scan.items.count {
                 self.sortedLibraryItemsCache = (scan.locale, scan.sorted)
@@ -1131,47 +1146,96 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 后台逐个预读包条目：填充详情缓存，并给出每个素材的 X-Ray 状态。
-    ///
-    /// 保留读取状态，以便卡片与详情正确显示 X-Ray 信息。
+    private func observeMemoryBudget() {
+        // A one-shot debounce preserves warm caches during brief app switches.
+        // Visible views retain their existing pixels even if the cache is trimmed.
+        let notifications = NotificationCenter.default
+        notifications.publisher(for: NSApplication.didResignActiveNotification)
+            .merge(with: notifications.publisher(for: NSApplication.didBecomeActiveNotification))
+            .debounce(for: .seconds(30), scheduler: DispatchQueue.main)
+            .sink { [weak self] event in
+                guard event.name == NSApplication.didResignActiveNotification else { return }
+                self?.releaseIdleCaches()
+            }
+            .store(in: &cancellables)
+
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in self?.releaseIdleCaches() }
+        pressure.resume()
+        AnyCancellable { pressure.cancel() }.store(in: &cancellables)
+    }
+
+    private func releaseIdleCaches() {
+        ThumbnailLoader.clearCache()
+        PackagePreview.clearStillCache()
+        dropRawIndexes()
+        subtitleCache.removeAll()
+    }
+
+    /// Keep a cursor while viewing a wallpaper. A long-running preview should not
+    /// keep a suspended polling loop alive or keep an entire second catalog.
     private func prefetchInfo() {
         prefetchTask?.cancel()
-
+        prefetchTask = nil
+        prefetchIDs.removeAll(keepingCapacity: true)
         var statuses: [String: XRayStatus] = [:]
-        var targets: [WallpaperItem] = []
         for item in items {
-            if let key = item.pkgURL?.path {
-                statuses[item.id] = infoCache[key].map { .loaded(Self.containsXRay($0)) }
-                    ?? (loadingInfo.contains(key) ? .scanning : .unknown)
-                targets.append(item)
-            } else {
+            guard let key = item.pkgURL?.path else {
                 statuses[item.id] = .unavailable
+                continue
+            }
+            if let summary = packageSummaries[key] {
+                statuses[item.id] = .loaded(summary.hasXRay)
+            } else {
+                statuses[item.id] = infoLoadTasks[key] == nil ? .unknown : .scanning
+                prefetchIDs.append(item.id)
             }
         }
+        prefetchIDs.reverse()
         replaceXRayStatuses(with: statuses)
-        guard queue.engineURL != nil, !targets.isEmpty else { return }
+        resumePrefetch()
+    }
 
-        prefetchTask = Task { [weak self] in
-            for item in targets {
-                // Allow the interactive preview to start without launching another
-                // engine process to inspect an unrelated background package.
-                while self?.previewItem != nil {
-                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
-                }
-                guard !Task.isCancelled, let self else { return }
-                guard let pkg = item.pkgURL else { continue }
-                self.loadInfo(for: item)
-                await self.infoLoadTasks[pkg.path]?.value
+    private func resumePrefetch() {
+        guard previewItem == nil, prefetchTask == nil, queue.engineURL != nil, !prefetchIDs.isEmpty else { return }
+        prefetchTask = Task(priority: .utility) { [weak self] in
+            while !Task.isCancelled, let self, self.previewItem == nil, let id = self.prefetchIDs.popLast() {
+                guard let item = self.libraryItem(withID: id), let key = item.pkgURL?.path else { continue }
+                self.loadInfo(for: item, prefetching: true)
+                await self.infoLoadTasks[key]?.value
                 guard !Task.isCancelled else { return }
-                if self.xrayState(for: item.id) == .scanning {
-                    self.updateXRayStatus(self.infoCache[pkg.path].map { .loaded(Self.containsXRay($0)) } ?? .failed, for: item.id)
+                if self.xrayState(for: id) == .scanning {
+                    self.updateXRayStatus(self.packageSummaries[key].map { .loaded($0.hasXRay) } ?? .failed, for: id)
                 }
+            }
+            if !Task.isCancelled {
+                self?.prefetchTask = nil
+                if self?.prefetchIDs.isEmpty == true { self?.prefetchIDs.removeAll() }
             }
         }
     }
 
-    private static func containsXRay(_ info: PkgInfo) -> Bool {
-        info.entries.contains { $0.path.lowercased().contains("xray") }
+    private func dropRawIndexes() {
+        recentInfoKeys.removeAll()
+        infoCache.removeAll()
+        retainedEntryCount = 0
+    }
+
+    private func rememberIndex(_ info: PkgInfo, key: String) {
+        // Count entries too: one complex package can dwarf dozens of small ones.
+        // Always retain the most recent index even when it alone exceeds the limit.
+        while !recentInfoKeys.isEmpty && (recentInfoKeys.count >= 32 || retainedEntryCount + info.entries.count > 4096) {
+            let oldest = recentInfoKeys.removeFirst()
+            retainedEntryCount -= infoCache.removeValue(forKey: oldest)?.entries.count ?? 0
+        }
+        recentInfoKeys.append(key)
+        infoCache[key] = info
+        retainedEntryCount += info.entries.count
+    }
+
+    func exportAssessment(for item: WallpaperItem) -> ExportAssessment? {
+        guard let key = item.pkgURL?.path else { return nil }
+        return packageSummaries[key]?.assessment
     }
 
     private func updateXRayStatus(_ status: XRayStatus, for id: String) {
@@ -1197,31 +1261,40 @@ final class AppModel: ObservableObject {
         if onlyXRay { filteredItemsCache = nil }
     }
 
-    func loadInfo(for item: WallpaperItem) {
+    func loadInfo(for item: WallpaperItem, prefetching: Bool = false) {
         guard let pkg = item.pkgURL else { return }
         let key = pkg.path
-        if let info = infoCache[key] {
-            updateXRayStatus(.loaded(Self.containsXRay(info)), for: item.id)
-            return
+        if let summary = packageSummaries[key] {
+            updateXRayStatus(.loaded(summary.hasXRay), for: item.id)
+            if prefetching || infoCache[key] != nil { return }
         }
-        guard let engineURL = queue.engineURL else { return }
-
-        updateXRayStatus(.scanning, for: item.id)
-        guard loadingInfo.insert(key).inserted else { return }
+        guard let engineURL = queue.engineURL, infoLoadTasks[key] == nil else { return }
+        if packageSummaries[key] == nil { updateXRayStatus(.scanning, for: item.id) }
         infoLoadTasks[key] = Task { [weak self, packageInfoCache] in
             let session = RepkgSession(executable: engineURL, packageInfoCache: packageInfoCache)
             let result = await session.info(for: pkg)
-            guard !Task.isCancelled, let self else { return }
-            self.infoLoadTasks.removeValue(forKey: key)
-            self.loadingInfo.remove(key)
             switch result {
             case .success(let info):
-                self.infoCache[key] = info
-                self.updateXRayStatus(.loaded(Self.containsXRay(info)), for: item.id)
+                guard !Task.isCancelled else { return }
+                let summary = await Self.summarize(info)
+                guard !Task.isCancelled, let self else { return }
+                self.infoLoadTasks.removeValue(forKey: key)
+                self.rememberIndex(info, key: key)
+                if let previous = self.packageSummaries[key], previous.assessment != summary.assessment {
+                    self.objectWillChange.send()
+                }
+                self.packageSummaries[key] = summary
+                self.updateXRayStatus(.loaded(summary.hasXRay), for: item.id)
             case .failure:
-                self.updateXRayStatus(.failed, for: item.id)
+                guard !Task.isCancelled, let self else { return }
+                self.infoLoadTasks.removeValue(forKey: key)
+                if self.packageSummaries[key] == nil { self.updateXRayStatus(.failed, for: item.id) }
             }
         }
+    }
+
+    nonisolated private static func summarize(_ info: PkgInfo) async -> PackageSummary {
+        autoreleasepool { PackageSummary(info) }
     }
 
     // MARK: - 解包
@@ -1246,7 +1319,7 @@ final class AppModel: ObservableObject {
     func canExportSceneImages(for item: WallpaperItem) -> Bool {
         guard item.isExtractable, let pkg = item.pkgURL else { return false }
         return item.type == "scene" || pkg.lastPathComponent.lowercased() == "scene.pkg" ||
-            infoCache[pkg.path].map { ExportAssessment(info: $0).hasSceneDescription } == true
+            packageSummaries[pkg.path]?.assessment.hasSceneDescription == true
     }
 
     /// 指定目标解包（详情页底栏用它解包当前单个，不必先改选区）
