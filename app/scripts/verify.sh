@@ -245,7 +245,8 @@ if command -v python3 >/dev/null 2>&1; then
     fi
   else
     fail "证据工具安全策略（见 ${SAFETY_LOG}）"
-    tail -5 "$SAFETY_LOG" | sed 's/^/     /'
+    # Include the failing test and its traceback, not just the unittest totals.
+    tail -30 "$SAFETY_LOG" | sed 's/^/     /'
   fi
 else
   unverified "证据工具安全策略（缺 python3）"

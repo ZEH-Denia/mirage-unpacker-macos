@@ -21,6 +21,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -29,6 +30,16 @@ sys.path.insert(0, str(HERE))
 import evidence_tool_safety as safety  # noqa: E402
 import pkg_ablate  # noqa: E402
 import scene_matrix_report  # noqa: E402
+
+
+def _baker_preflight():
+    """用已有文件和目录满足引擎存在性检查，确保路径检查无需安装 Mirage。"""
+    import bake_reference
+
+    return mock.patch.multiple(
+        bake_reference, BAKER=HERE / "test_scene.pkg", ASSETS=HERE,
+        _run_baker=mock.Mock(side_effect=AssertionError("拒绝输出时不应启动渲染器")),
+    )
 
 
 def _sentinel(root: Path, name: str = "sentinel", content: str = "do not delete") -> Path:
@@ -308,7 +319,7 @@ class ToolSourceTests(unittest.TestCase):
     def test_bake_refuses_repo_source_output(self):
         import bake_reference
 
-        with self.assertRaises(safety.ToolSafetyError):
+        with _baker_preflight(), self.assertRaisesRegex(safety.ToolSafetyError, "仓库源码树"):
             bake_reference.bake(HERE / "test_scene.pkg",
                                 REPO / "tools" / "testdata" / "should-not-exist.png", 800, 640)
         self.assertFalse((REPO / "tools" / "testdata" / "should-not-exist.png").exists())
@@ -404,7 +415,7 @@ class BakeReferencePureTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         existing = tmp / "ref.png"
         existing.write_bytes(b"existing")
-        with self.assertRaises(SystemExit):
+        with _baker_preflight(), self.assertRaisesRegex(SystemExit, "拒绝覆盖"):
             bake_reference.bake(HERE / "test_scene.pkg", existing, 800, 640)
         self.assertEqual(existing.read_bytes(), b"existing")
 
