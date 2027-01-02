@@ -152,7 +152,7 @@ public final class PackagePreview: @unchecked Sendable {
                 let comparison = PreviewComparison.compare(exported: renderedURL, preview: reference)
                 try Task.checkCancellation()
                 return PackagePreview(lease: temp, engine: engineURL, package: package, fingerprint: identity,
-                                      info: info, title: item.title, images: [asset], pairs: [], layerCount: 0,
+                                      info: info, title: item.title, images: [asset], pairs: prepared.pairs, layerCount: prepared.layerCount,
                                       summary: prepared.scene.summary, warnings: report.warnings,
                                       comparison: comparison, referenceURL: reference, sceneURL: renderedURL,
                                       deferredAssets: true)
@@ -251,7 +251,22 @@ public final class PackagePreview: @unchecked Sendable {
         return CGImageSourceGetCount(source)
     }
 
-    private static func matchPairs(layers: [XRayLayer], paths: [String: URL]) -> [Pair] {
+    /// Resolve the original encoding before saving an X-Ray source from a
+    /// transient, lossless preview. Both leases must describe the same package.
+    public func originalFile(for displayed: URL, in full: PackagePreview) throws -> URL {
+        guard deferredAssets, !full.deferredAssets, fingerprint == full.fingerprint,
+              package == full.package, PackageInfoCache.fingerprint(for: package) == fingerprint,
+              pairs.contains(where: { $0.normal == displayed || $0.xray == displayed })
+        else { throw Failure("壁纸包已变化，请重新预览。") }
+        let prefix = StorageScanner.canonicalPath(lease.directory.appendingPathComponent("preview")) + "/"
+        let source = StorageScanner.canonicalPath(displayed)
+        guard source.hasPrefix(prefix),
+              let url = full.images.first(where: { $0.path == String(source.dropFirst(prefix.count)) })?.image?.url
+        else { throw Failure("无法确认图层原件，请重新预览。") }
+        return url
+    }
+
+    static func matchPairs(layers: [XRayLayer], paths: [String: URL]) -> [Pair] {
         func match(_ name: String) -> URL? {
             let path = name.replacingOccurrences(of: "\\", with: "/")
             for prefix in path.hasPrefix("materials/") ? [""] : ["", "materials/"] {

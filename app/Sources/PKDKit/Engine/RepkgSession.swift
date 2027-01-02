@@ -170,14 +170,17 @@ public final class RepkgSession: @unchecked Sendable {
         return .failure(.processFailed(stderrTail.isEmpty ? "无有效输出" : stderrTail))
     }
 
-    /// Do not multiply export queue concurrency. Failed pressure checks stay serial.
-    private static func canOverlapAnimations() -> Bool {
+    /// Frame-level workers share a read-only atlas. Never multiply concurrent jobs.
+    /// A failed pressure check stays serial, as do thermal and low-memory cases.
+    private static func animationWorkers() -> String {
         let system = ProcessInfo.processInfo
         guard system.activeProcessorCount >= 8, system.physicalMemory >= 24 * 1024 * 1024 * 1024,
-              system.thermalState == .nominal || system.thermalState == .fair else { return false }
+              system.thermalState == .nominal || system.thermalState == .fair else { return "1" }
         var pressure: Int32 = 0
         var count = MemoryLayout<Int32>.size
-        return sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &count, nil, 0) == 0 && pressure == 1
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &pressure, &count, nil, 0) == 0,
+              pressure == 1 else { return "1" }
+        return system.activeProcessorCount >= 12 && system.physicalMemory >= 32 * 1024 * 1024 * 1024 ? "5" : "3"
     }
 
     public func extract(_ request: ExtractRequest,
@@ -196,7 +199,7 @@ public final class RepkgSession: @unchecked Sendable {
             : nil
 
         var environment = ProcessInfo.processInfo.environment
-        environment["PKD_ANIMATION_WORKERS"] = request.allowAnimationOverlap && Self.canOverlapAnimations() ? "2" : "1"
+        environment["PKD_ANIMATION_WORKERS"] = request.allowAnimationOverlap ? Self.animationWorkers() : "1"
         let processRequest = ProcessRequest(
             executable: executable,
             arguments: request.arguments(),

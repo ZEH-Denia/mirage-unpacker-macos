@@ -9,7 +9,7 @@ if grep -q 'Failed to write texture\|Exception' "$TEST_ROOT/valid.log"; then
   echo "Animation conversion reported an error; inspect $TEST_ROOT/valid.log" >&2
   exit 1
 fi
-PKD_ANIMATION_WORKERS=2 "$REPO/tools/bin/repkg" extract "$TEST_ROOT/scene.pkg" -o "$TEST_ROOT/paired" >"$TEST_ROOT/paired.log" 2>&1
+PKD_ANIMATION_WORKERS=5 "$REPO/tools/bin/repkg" extract "$TEST_ROOT/scene.pkg" -o "$TEST_ROOT/paired" >"$TEST_ROOT/paired.log" 2>&1
 diff -qr "$TEST_ROOT/valid" "$TEST_ROOT/paired"
 "$REPO/tools/bin/repkg" extract "$TEST_ROOT/valid/materials" -t --static-frame -o "$TEST_ROOT/static" >"$TEST_ROOT/static.log" 2>&1
 swift "$REPO/tools/testdata/verify_animations.swift" "$TEST_ROOT/valid/materials" "$TEST_ROOT/static"

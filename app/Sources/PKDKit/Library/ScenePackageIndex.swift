@@ -44,9 +44,9 @@ struct ScenePackageIndex: Sendable {
             return text
         }
         let magic = try string(limit: 8)
-        guard ["PKGV0005", "PKGV0023", "PKGV0025"].contains(magic) else { throw Invalid.unsupported }
+        guard ["PKGV0005", "PKGV0023", "PKGV0024", "PKGV0025"].contains(magic) else { throw Invalid.unsupported }
         let count = try integer()
-        guard (9...4096).contains(count) else { throw Invalid.unsupported }
+        guard (3...4096).contains(count) else { throw Invalid.unsupported }
 
         var entries: [PkgEntryInfo] = []
         var index = [String: UInt64]()
@@ -65,7 +65,7 @@ struct ScenePackageIndex: Sendable {
             // Include everything the scene resolver can read. A package with other
             // image formats or nonstandard dependencies takes the complete route.
             switch (name as NSString).pathExtension.lowercased() {
-            case "tex", "ogg", "mp3", "wav": break
+            case "tex", "ogg", "mp3", "wav", "ttf", "otf": break
             case "json", "frag", "vert", "mdl":
                 sidecarBytes += length
             default:
@@ -130,7 +130,7 @@ struct ScenePackageIndex: Sendable {
                 target = root.appendingPathComponent("\(index).tex")
             } else {
                 let ext = (entry.path as NSString).pathExtension.lowercased()
-                if ["tex", "ogg", "mp3", "wav"].contains(ext) { continue }
+                if ["tex", "ogg", "mp3", "wav", "ttf", "otf"].contains(ext) { continue }
                 guard let local = safePackageRelativeURL(entry.path, in: root) else { throw Invalid.unsupported }
                 target = local
                 try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)

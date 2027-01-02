@@ -6,6 +6,7 @@ import PKDKit
 struct XRayComparisonView: View {
     let normalURL: URL
     let xrayURL: URL
+    var resolveOriginal: (@MainActor (URL) async throws -> URL)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var pair: XRayFramePair?
     @State private var comparison = XRayComposition()
@@ -195,8 +196,11 @@ struct XRayComparisonView: View {
             Task {
                 defer { saving = false }
                 do {
+                    let original: URL?
+                    if let source, let resolveOriginal { original = try await resolveOriginal(source) }
+                    else { original = source }
                     try await Task.detached(priority: .userInitiated) {
-                        if let source {
+                        if let source = original {
                             let manager = FileManager.default
                             let temp = destination.deletingLastPathComponent()
                                 .appendingPathComponent(".pkd-\(UUID().uuidString)")

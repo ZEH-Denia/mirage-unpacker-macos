@@ -6,10 +6,13 @@ import Foundation
 struct StaticSceneExtraction: Sendable {
     let report: ExtractReport
     let scene: ScenePreviewReport
+    var pairs: [PackagePreview.Pair] = []
+    var layerCount = 0
 
     static func candidate(_ info: PkgInfo) -> Bool {
-        info.entries.count >= 8 && info.entries.contains { $0.path == "scene.json" } &&
-        info.entries.lazy.filter { $0.path.lowercased().hasSuffix(".tex") }.prefix(8).count == 8
+        guard info.entries.contains(where: { $0.path == "scene.json" }) else { return false }
+        let textures = info.entries.lazy.filter { $0.path.lowercased().hasSuffix(".tex") }
+        return textures.prefix(8).count == 8 || textures.contains { $0.size >= 8 * 1024 * 1024 }
     }
 
     static func prepare(session: RepkgSession, request: ExtractRequest, info: PkgInfo,
@@ -63,14 +66,31 @@ struct StaticSceneExtraction: Sendable {
             extracted = report.entriesExtracted
         }
         try Task.checkCancellation()
-        guard !fm.fileExists(atPath: raw.appendingPathComponent(ExperimentalPuppetPreview.outputName).path),
-              XRayAnalyzer.analyze(outputDirectory: raw).isEmpty else { return nil }
+        guard !fm.fileExists(atPath: raw.appendingPathComponent(ExperimentalPuppetPreview.outputName).path) else { return nil }
+        let layers = XRayAnalyzer.analyze(outputDirectory: raw)
+        // Only accelerate X-Ray when both stills are unambiguous local TEX inputs.
+        // Do not substitute an animation's first frame for the user's source file.
+        var pairInputs = Set<URL>()
+        if !layers.isEmpty {
+            guard archive != nil, info.totalBytes >= 8 * 1024 * 1024 else { return nil }
+            for layer in layers {
+                guard let normal = layer.baseTexture else { return nil }
+                for name in [normal] + layer.xrayTextures {
+                    let path = name.hasPrefix("materials/") ? name : "materials/" + name
+                    let tex = path.hasSuffix(".tex") ? path : path + ".tex"
+                    guard let file = safePackageRelativeURL(tex, in: raw) else { return nil }
+                    pairInputs.insert(file.resolvingSymlinksInPath())
+                }
+            }
+        }
 
-        let textures = try ExperimentalPuppetPreview.requiredTextures(in: raw, quality: quality,
+        var textures = try ExperimentalPuppetPreview.requiredTextures(in: raw, quality: quality,
                                                                       cleanStaticLayers: clean)
+        textures.formUnion(pairInputs)
         let all = info.entries.filter { $0.path.lowercased().hasSuffix(".tex") }
         // With little to skip, use the full route so the package browser can reuse it.
-        guard !textures.isEmpty, textures.count * 2 <= all.count else { return nil }
+        guard !textures.isEmpty, textures.count * 2 <= all.count ||
+                (archive != nil && info.totalBytes >= 8 * 1024 * 1024) else { return nil }
         let ordered = textures.sorted { $0.path < $1.path }
         try fm.createDirectory(at: input, withIntermediateDirectories: false)
         if let archive {
@@ -95,6 +115,7 @@ struct StaticSceneExtraction: Sendable {
         // Do not let a partial conversion or a colliding source name change the image.
         let files = try fm.contentsOfDirectory(at: converted, includingPropertiesForKeys: [.isRegularFileKey])
         let groups = Dictionary(grouping: files, by: { $0.deletingPathExtension().lastPathComponent })
+        var pairFiles = [String: URL]()
         for (index, file) in ordered.enumerated() {
             let stem = file.deletingPathExtension()
             guard let outputs = groups[String(index)], outputs.count == 2,
@@ -105,6 +126,12 @@ struct StaticSceneExtraction: Sendable {
                 guard try result.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { return nil }
                 let destination = stem.appendingPathExtension(result.pathExtension)
                 guard !fm.fileExists(atPath: destination.path) else { return nil }
+                if pairInputs.contains(file), result.pathExtension != "tex-json" {
+                    guard ["png", "jpg", "jpeg", "webp"].contains(result.pathExtension.lowercased()) else { return nil }
+                    let prefix = raw.resolvingSymlinksInPath().path + "/"
+                    guard destination.path.hasPrefix(prefix) else { return nil }
+                    pairFiles[String(destination.path.dropFirst(prefix.count))] = destination
+                }
                 try fm.moveItem(at: result, to: destination)
             }
         }
@@ -115,13 +142,24 @@ struct StaticSceneExtraction: Sendable {
                                                                    quality: quality, cleanStaticLayers: clean)
         try Task.checkCancellation()
         guard outcome.rendered, PackageInfoCache.fingerprint(for: request.input) == sourceID else { return nil }
-        // The display lease retains just the finished still and a possible
-        // package-local artwork file. Full assets use a separate extraction.
+        // Retain only the still, embedded artwork and any matched X-Ray pair.
+        // Full assets always use a separate extraction.
         let ready = scratch.appendingPathComponent("ready", isDirectory: true)
         try fm.createDirectory(at: ready, withIntermediateDirectories: false)
         let sceneName = ExperimentalPuppetPreview.outputName
         try fm.moveItem(at: raw.appendingPathComponent(sceneName), to: ready.appendingPathComponent(sceneName))
         var kept = 1
+        var paths = [String: URL]()
+        for (name, source) in pairFiles {
+            guard let target = safePackageRelativeURL(name, in: ready),
+                  let published = safePackageRelativeURL(name, in: output) else { return nil }
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.moveItem(at: source, to: target)
+            paths[name] = published
+            kept += 1
+        }
+        let pairs = PackagePreview.matchPairs(layers: layers, paths: paths)
+        guard layers.isEmpty || !pairs.isEmpty else { return nil }
         for name in PreviewComparison.referenceNames {
             let preview = raw.appendingPathComponent(name)
             if (try? preview.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true {
@@ -141,7 +179,7 @@ struct StaticSceneExtraction: Sendable {
                                    entriesExtracted: extracted + (archive == nil ? 0 : ordered.count),
                                    entriesSkipped: 0, warnings: [], missingEntries: [], stderrTail: [], exitCode: 0,
                                    duration: ProcessInfo.processInfo.systemUptime - start, outputFileCount: kept)
-        return Self(report: report, scene: outcome.report)
+        return Self(report: report, scene: outcome.report, pairs: pairs, layerCount: layers.count)
     }
 
     /// Keep only compressed, finished PNGs. Never retain a lease, an animation bank

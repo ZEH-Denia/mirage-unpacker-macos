@@ -147,7 +147,17 @@ private struct PreviewStage: View {
             }
         }
         .sheet(item: $pair) { pair in
-            XRayComparisonView(normalURL: pair.normal, xrayURL: pair.xray).frame(idealWidth: 780, idealHeight: 530)
+            XRayComparisonView(normalURL: pair.normal, xrayURL: pair.xray, resolveOriginal: { source in
+                guard let package, package.deferredAssets,
+                      package.pairs.contains(where: { $0.id == pair.id }) else { return source }
+                if let expandedPackage { return try package.originalFile(for: source, in: expandedPackage) }
+                let full = try await PackagePreview.open(item: item, engineURL: model.queue.engineURL,
+                    cleanStaticLayers: model.batch.cleanStaticLayers, quality: model.batch.quality,
+                    packageInfoCache: model.packageInfoCache)
+                let original = try package.originalFile(for: source, in: full)
+                expandedPackage = full
+                return original
+            }).frame(idealWidth: 780, idealHeight: 530)
         }
     }
 

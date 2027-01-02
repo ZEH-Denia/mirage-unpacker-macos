@@ -4,7 +4,7 @@ import ImageIO
 
 guard (2...3).contains(CommandLine.arguments.count) else { fatalError("Expected extracted materials directory") }
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-for name in ["encoded.gif", "raw.gif"] {
+for name in ["encoded.gif", "raw.gif", "atlas.gif"] {
     let url = root.appendingPathComponent(name)
     guard let source = CGImageSourceCreateWithURL(url as CFURL, nil), CGImageSourceGetCount(source) == 2 else {
         fatalError("Missing two-frame GIF: \(name)")
@@ -38,4 +38,4 @@ for name in ["encoded.gif", "raw.gif"] {
         guard abs(delay - (index == 0 ? 0.1 : 0.2)) < 0.02 else { fatalError("Wrong frame duration: \(name)") }
     }
 }
-print("✅ PNG-backed and raw animations: frames, pixels, dimensions and durations verified")
+print("✅ PNG-backed, raw and DXT atlas animations: frames, pixels, dimensions and durations verified")

@@ -1,0 +1,540 @@
+diff --git a/RePKG.Application/Texture/AnimationWriter.cs b/RePKG.Application/Texture/AnimationWriter.cs
+new file mode 100644
+index 0000000..4cc87b7
+--- /dev/null
++++ b/RePKG.Application/Texture/AnimationWriter.cs
+@@ -0,0 +1,229 @@
++using System;
++using System.Collections.Generic;
++using System.IO;
++using System.Buffers;
++using System.Threading.Tasks;
++using K4os.Compression.LZ4;
++using RePKG.Core.Texture;
++using RePKG.Application.Texture.Helpers;
++using SixLabors.ImageSharp;
++using SixLabors.ImageSharp.Formats.Gif;
++using static SixLabors.ImageSharp.Formats.Gif.GifColorTableMode;
++using SixLabors.ImageSharp.Formats.Png;
++using SixLabors.ImageSharp.PixelFormats;
++using SixLabors.ImageSharp.Processing;
++
++namespace RePKG.Application.Texture
++{
++    // Keep only the atlas in use and a bounded number of independent frame jobs.
++    // No change to the palette selection, frame timing or lossless GIF compression.
++    public static class AnimationWriter
++    {
++        public static bool Supports(ITex tex)
++        {
++            var format = tex.FirstImage.FirstMipmap.Format;
++            return format == MipmapFormat.CompressedDXT1 || format == MipmapFormat.CompressedDXT3 ||
++                   format == MipmapFormat.CompressedDXT5 || format == MipmapFormat.RGBA8888 ||
++                   format == MipmapFormat.ImagePNG;
++        }
++
++        // Write a raw RGBA texture without the extra ImageSharp and MemoryStream
++        // copies. Compact padded rows in place, after the last use of the atlas.
++        public static void SaveStill(ITex tex, string destination, bool temporary)
++        {
++            var map = tex.FirstImage.FirstMipmap;
++            int width = tex.Header.ImageWidth, height = tex.Header.ImageHeight;
++            if (width < 1 || height < 1 || width > map.Width || height > map.Height ||
++                (long)map.Width * map.Height * 4 > map.Bytes.Length)
++                throw new InvalidDataException("Invalid raw texture dimensions");
++            if (width != map.Width)
++                for (int y = 1; y < height; y++)
++                    Buffer.BlockCopy(map.Bytes, y * map.Width * 4, map.Bytes, y * width * 4, width * 4);
++
++            using var image = Image.WrapMemory<Rgba32>(map.Bytes.AsMemory(0, width * height * 4), width, height);
++            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
++            // Only transient render inputs skip compression. The final scene
++            // and all exported assets use the original encoding settings.
++            if (temporary && System.Runtime.Intrinsics.Arm.Crc32.Arm64.IsSupported)
++                RenderPng.WriteImage(output, map.Bytes, width, height);
++            else image.SaveAsPng(output);
++        }
++
++        public static void Save(ITex tex, string destination)
++        {
++            var clip = tex.FrameInfoContainer;
++            if (clip == null || clip.Frames.Count == 0 || clip.GifWidth <= 0 || clip.GifHeight <= 0)
++                throw new InvalidDataException("Invalid animation dimensions");
++            var format = tex.FirstImage.FirstMipmap.Format;
++            if (format == MipmapFormat.ImagePNG &&
++                (clip.GifWidth > 8192 || clip.GifHeight > 8192 ||
++                 (long)clip.GifWidth * clip.GifHeight * clip.Frames.Count > 100_000_000))
++                throw new InvalidDataException("Encoded animation dimensions exceed safe limits");
++            long pngPixels = 0;
++            foreach (var atlas in tex.ImagesContainer.Images)
++            {
++                var map = atlas.FirstMipmap;
++                if (map.Format != format) throw new InvalidDataException("Mixed animation atlas formats are not supported");
++                if (map.Width <= 0 || map.Height <= 0 || (long)map.Width * map.Height > int.MaxValue / 4)
++                    throw new InvalidDataException("Invalid atlas size");
++                if (format == MipmapFormat.ImagePNG)
++                {
++                    if (map.Width > 8192 || map.Height > 8192 || (long)map.Width * map.Height > 64_000_000)
++                        throw new InvalidDataException("PNG animation atlas dimensions are invalid");
++                    pngPixels += (long)map.Width * map.Height;
++                    if (pngPixels > 100_000_000) throw new InvalidDataException("PNG animation atlases exceed safe limits");
++                }
++            }
++
++            int.TryParse(Environment.GetEnvironmentVariable("PKD_ANIMATION_WORKERS"), out int budget);
++            // The older 2-worker mode overlaps whole textures and stays serial here.
++            int workers = budget >= 3 ? Math.Min(6, budget) : 1;
++            int width = clip.GifWidth, height = clip.GifHeight;
++            workers = (int)Math.Min(workers, Math.Max(1L, 12_000_000L / width / height));
++            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
++            var queue = new Queue<Task<MemoryStream>>();
++            var index = -1;
++            Atlas current = null;
++            void Drain()
++            {
++                using var data = queue.Dequeue().GetAwaiter().GetResult();
++                var bytes = data.GetBuffer().AsSpan(0, (int)data.Length);
++                // ImageSharp 2.1.13 emits one local palette, no global table and no
++                // loop extension for fresh images. Keep one logical screen and trailer.
++                if (bytes.Length < 24 || bytes[0] != 'G' || bytes[1] != 'I' || bytes[2] != 'F' ||
++                    (bytes[10] & 128) != 0 || bytes[13] != 0x21 || bytes[14] != 0xF9 ||
++                    bytes[bytes.Length - 1] != 0x3B)
++                    throw new InvalidDataException("Unexpected GIF frame layout");
++                int start = output.Position == 0 ? 0 : 13;
++                output.Write(bytes.Slice(start, bytes.Length - start - 1));
++            }
++            try
++            {
++                foreach (var frame in clip.Frames)
++                {
++                    if (current == null || index != frame.ImageId)
++                    {
++                        index = frame.ImageId;
++                        var map = tex.ImagesContainer.Images[index].FirstMipmap;
++                        // Avoid retaining multiple large decoded PNG or raw atlases.
++                        if (format == MipmapFormat.ImagePNG || format == MipmapFormat.RGBA8888)
++                            while (queue.Count != 0) Drain();
++                        current = new Atlas(map, clip.Frames.Count == 1 ? frame : null);
++                    }
++                    var src = current;
++                    queue.Enqueue(workers == 1 ? Task.FromResult(src.Encode(frame, width, height))
++                                                : Task.Run(() => src.Encode(frame, width, height)));
++                    if (queue.Count >= workers) Drain();
++                }
++                while (queue.Count != 0) Drain();
++                output.WriteByte(0x3B);
++            }
++            finally
++            {
++                foreach (var pending in queue)
++                    try { pending.GetAwaiter().GetResult().Dispose(); } catch { /* preserve first error */ }
++            }
++        }
++
++        private sealed class Atlas
++        {
++            private readonly byte[] bytes;
++            private readonly int width, height;
++            private readonly DXTFlags compression;
++            // The CLI handles a sequence of large textures. Keep one grow-only
++            // scratch area per conversion thread instead of allocating hundreds of
++            // MiB on the managed large object heap for each RGBA atlas. Save()
++            // drains all readers before switching raw atlases.
++            [ThreadStatic] private static byte[] rawBuffer;
++
++            public Atlas(ITexMipmap map, ITexFrameInfo single)
++            {
++                width = map.Width;
++                height = map.Height;
++                bytes = map.Bytes;
++                if (map.IsLZ4Compressed)
++                {
++                    int count = map.DecompressedBytesCount;
++                    if (count <= 0 || (map.Format == MipmapFormat.RGBA8888 && count < (long)width * height * 4))
++                        throw new InvalidDataException("Invalid animation size");
++                    // An RGBA atlas is row-major. Static previews only need the
++                    // prefix through the last visible row of the selected frame.
++                    int needed = count;
++                    if (single != null && map.Format == MipmapFormat.RGBA8888)
++                    {
++                        float dy = single.Height != 0 ? single.Height : single.WidthY;
++                        int firstRow = (int)Math.Min(single.Y, single.Y + dy);
++                        int rows = (int)Math.Abs(dy);
++                        if (firstRow >= 0 && rows > 0 && rows <= height - firstRow)
++                            needed = checked((firstRow + rows) * width * 4);
++                    }
++                    byte[] unpacked;
++                    if (map.Format == MipmapFormat.RGBA8888 && needed <= 256 * 1024 * 1024)
++                    {
++                        if (rawBuffer == null || rawBuffer.Length < needed)
++                            rawBuffer = GC.AllocateUninitializedArray<byte>(needed);
++                        unpacked = rawBuffer;
++                    }
++                    else unpacked = GC.AllocateUninitializedArray<byte>(needed);
++                    int decoded = needed == count
++                        ? LZ4Codec.Decode(bytes, 0, bytes.Length, unpacked, 0, count)
++                        : LZ4Codec.PartialDecode(bytes, unpacked.AsSpan(0, needed));
++                    if (decoded != needed) throw new InvalidDataException("Invalid animation payload");
++                    bytes = unpacked;
++                }
++                switch (map.Format)
++                {
++                    case MipmapFormat.CompressedDXT5: compression = DXTFlags.DXT5; break;
++                    case MipmapFormat.CompressedDXT3: compression = DXTFlags.DXT3; break;
++                    case MipmapFormat.CompressedDXT1: compression = DXTFlags.DXT1; break;
++                    case MipmapFormat.ImagePNG:
++                        var decoder = new PngDecoder { IgnoreMetadata = true };
++                        using (var stream = new MemoryStream(bytes, false))
++                        {
++                            var info = decoder.Identify(Configuration.Default, stream, default);
++                            if (info == null || info.Width != width || info.Height != height)
++                                throw new InvalidDataException("PNG animation atlas dimensions are invalid");
++                        }
++                        using (var image = Image.Load<Rgba32>(bytes, decoder))
++                        {
++                            bytes = new byte[checked(width * height * 4)];
++                            image.CopyPixelDataTo(bytes);
++                        }
++                        break;
++                }
++            }
++
++            public MemoryStream Encode(ITexFrameInfo frame, int gifWidth, int gifHeight)
++            {
++                var dx = frame.Width != 0 ? frame.Width : frame.HeightX;
++                var dy = frame.Height != 0 ? frame.Height : frame.WidthY;
++                int x = (int)Math.Min(frame.X, frame.X + dx), y = (int)Math.Min(frame.Y, frame.Y + dy);
++                int w = (int)Math.Abs(dx), h = (int)Math.Abs(dy);
++                var angle = (float)Math.Round(-(Math.Atan2(Math.Sign(dy), Math.Sign(dx)) - Math.PI / 4) * 180 / Math.PI);
++                bool sideways = angle == 90 || angle == -90;
++                if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > width - x || h > height - y ||
++                    (sideways ? h : w) != gifWidth || (sideways ? w : h) != gifHeight)
++                    throw new InvalidDataException("Animation crop is outside the atlas or mismatches the frame");
++                int length = checked(w * h * 4);
++                var pixels = ArrayPool<byte>.Shared.Rent(length);
++                try
++                {
++                    if (compression != 0)
++                        DXT.DecodeInto(width, height, bytes, compression, x, y, w, h, pixels);
++                    else
++                        for (int row = 0; row < h; row++)
++                            Buffer.BlockCopy(bytes, ((y + row) * width + x) * 4, pixels, row * w * 4, w * 4);
++
++                    using var image = Image.WrapMemory<Rgba32>(pixels.AsMemory(0, length), w, h);
++                    if (angle != 0) image.Mutate(context => context.Rotate(angle));
++                    image.Frames.RootFrame.Metadata.GetFormatMetadata(GifFormat.Instance).FrameDelay =
++                        (int)Math.Round(frame.Frametime * 100.0f);
++                    var encoded = new MemoryStream();
++                    image.SaveAsGif(encoded, new GifEncoder { ColorTableMode = Local });
++                    return encoded;
++                }
++                finally { ArrayPool<byte>.Shared.Return(pixels); }
++            }
++        }
++    }
++}
+diff --git a/RePKG.Application/Texture/Helpers/DXT.cs b/RePKG.Application/Texture/Helpers/DXT.cs
+index bea30a9..0d0d0d6 100644
+--- a/RePKG.Application/Texture/Helpers/DXT.cs
++++ b/RePKG.Application/Texture/Helpers/DXT.cs
+@@ -23,2 +23,3 @@
+
++using System;
+ using RePKG.Core.Texture;
+@@ -71,3 +72,3 @@ namespace RePKG.Application.Texture.Helpers
+             // compare the values to build the codebook
+-            var codes = new byte[8];
++            Span<byte> codes = stackalloc byte[8];
+             codes[0] = alpha0;
+@@ -91,29 +92,6 @@ namespace RePKG.Application.Texture.Helpers
+
+-            // decode indices
+-            var indices = new byte[16];
+-            var blockSrc_pos = 2;
+-            var indices_pos = 0;
+-            for (var i = 0; i < 2; i++)
+-            {
+-                // grab 3 bytes
+-                var value = 0;
+-                for (var j = 0; j < 3; j++)
+-                {
+-                    int _byte = block[blockIndex + blockSrc_pos++];
+-                    value |= (_byte << 8 * j);
+-                }
+-
+-                // unpack 8 3-bit values from it
+-                for (var j = 0; j < 8; j++)
+-                {
+-                    var index = (value >> 3 * j) & 0x07;
+-                    indices[indices_pos++] = (byte)index;
+-                }
+-            }
+-
+-            // write out the indexed codebook values
+-            for (var i = 0; i < 16; i++)
+-            {
+-                rgba[4 * i + 3] = codes[indices[i]];
+-            }
++            // Six little-endian bytes contain the sixteen alpha indices.
++            var bits = BitConverter.ToUInt64(block, blockIndex) >> 16;
++            for (int i = 3; i < 64; i += 4, bits >>= 3)
++                rgba[i] = codes[(int)(bits & 7)];
+         }
+@@ -123,3 +101,3 @@ namespace RePKG.Application.Texture.Helpers
+             // Unpack Endpoints
+-            var codes = new byte[16];
++            Span<byte> codes = stackalloc byte[16];
+             var a = Unpack565(block, blockIndex, 0, codes, 0);
+@@ -149,27 +127,10 @@ namespace RePKG.Application.Texture.Helpers
+
+-            // unpack the indices
+-            var indices = new byte[16];
+-            for (var i = 0; i < 4; i++)
+-            {
+-                var packed = block[blockIndex + 4 + i];
+-
+-                indices[0 + i * 4] = (byte)(packed & 0x3);
+-                indices[1 + i * 4] = (byte)((packed >> 2) & 0x3);
+-                indices[2 + i * 4] = (byte)((packed >> 4) & 0x3);
+-                indices[3 + i * 4] = (byte)((packed >> 6) & 0x3);
+-            }
+-
+-            // store out the colours
+-            for (var i = 0; i < 16; i++)
+-            {
+-                var offset = 4 * indices[i];
+-
+-                rgba[4 * i + 0] = codes[offset + 0];
+-                rgba[4 * i + 1] = codes[offset + 1];
+-                rgba[4 * i + 2] = codes[offset + 2];
+-                rgba[4 * i + 3] = codes[offset + 3];
+-            }
++            var packed = BitConverter.ToUInt32(block, blockIndex + 4);
++            var colors = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(codes);
++            var target = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(rgba.AsSpan());
++            for (var i = 0; i < 16; i++, packed >>= 2)
++                target[i] = colors[(int)(packed & 3)];
+         }
+
+-        private static int Unpack565(byte[] block, int blockIndex, int packed_offset, byte[] colour, int colour_offset)
++        private static int Unpack565(byte[] block, int blockIndex, int packed_offset, Span<byte> colour, int colour_offset)
+         {
+@@ -194,51 +155,38 @@ namespace RePKG.Application.Texture.Helpers
+         {
+-            var rgba = new byte[width * height * 4];
+-
+-            // initialise the block input
+-            var sourceBlock_pos = 0;
+-            var bytesPerBlock = (flags & DXTFlags.DXT1) != 0 ? 8 : 16;
+-            var targetRGBA = new byte[4 * 16];
++            var image = new byte[checked(width * height * 4)];
++            DecodeInto(width, height, data, flags, 0, 0, width, height, image);
++            return image;
++        }
+
+-            // loop over blocks
+-            for (var y = 0; y < height; y += 4)
++        // Expand only the blocks intersecting this sprite, including unaligned
++        // crops and partial blocks at the right and bottom atlas edges.
++        public static void DecodeInto(int width, int height, byte[] data, DXTFlags flags,
++            int x, int y, int w, int h, byte[] result)
++        {
++            if (x < 0 || y < 0 || w < 1 || h < 1 || w > width - x || h > height - y)
++                throw new ArgumentOutOfRangeException(nameof(w));
++            int length = checked(w * h * 4);
++            if (result.Length < length) throw new ArgumentException(nameof(result));
++            var block = new byte[64];
++            var pitch = checked((width + 3) / 4);
++            int step = (flags & DXTFlags.DXT1) != 0 ? 8 : 16;
++            if ((long)pitch * ((height + 3L) / 4) * step > data.Length)
++                Array.Clear(result, 0, length);
++            for (int by = y & ~3; by < y + h; by += 4)
+             {
+-                for (var x = 0; x < width; x += 4)
++                int offset = checked(((by / 4) * pitch + x / 4) * step);
++                for (int bx = x & ~3; bx < x + w; bx += 4, offset += step)
+                 {
+-                    // decompress the block
+-                    var targetRGBA_pos = 0;
+-
+-                    if (data.Length == sourceBlock_pos)
+-                        continue;
+-
+-                    Decompress(targetRGBA, data, sourceBlock_pos, flags);
+-
+-                    // Write the decompressed pixels to the correct image locations
+-                    for (var py = 0; py < 4; py++)
++                    if (offset >= data.Length) return;
++                    Decompress(block, data, offset, flags);
++                    int left = Math.Max(bx, x);
++                    int bytes = (Math.Min(bx + 4, x + w) - left) * 4;
++                    for (int row = Math.Max(y, by); row < Math.Min(y + h, by + 4); row++)
+                     {
+-                        for (var px = 0; px < 4; px++)
+-                        {
+-                            var sx = x + px;
+-                            var sy = y + py;
+-                            if (sx < width && sy < height)
+-                            {
+-                                var targetPixel = 4 * (width * sy + sx);
+-
+-                                rgba[targetPixel + 0] = targetRGBA[targetRGBA_pos + 0];
+-                                rgba[targetPixel + 1] = targetRGBA[targetRGBA_pos + 1];
+-                                rgba[targetPixel + 2] = targetRGBA[targetRGBA_pos + 2];
+-                                rgba[targetPixel + 3] = targetRGBA[targetRGBA_pos + 3];
+-
+-                                targetRGBA_pos += 4;
+-                            }
+-                            else
+-                            {
+-                                // Ignore that pixel
+-                                targetRGBA_pos += 4;
+-                            }
+-                        }
++                        int src = ((row - by) * 4 + left - bx) * 4;
++                        int dest = ((row - y) * w + left - x) * 4;
++                        block.AsSpan(src, bytes).CopyTo(result.AsSpan(dest, bytes));
+                     }
+-                    sourceBlock_pos += bytesPerBlock;
+                 }
+             }
+-            return rgba;
+         }
+diff --git a/RePKG.Application/Texture/RenderPng.cs b/RePKG.Application/Texture/RenderPng.cs
+new file mode 100644
+index 0000000..fbf9d3d
+--- /dev/null
++++ b/RePKG.Application/Texture/RenderPng.cs
+@@ -0,0 +1,82 @@
++using System;
++using System.Buffers.Binary;
++using System.IO;
++using System.IO.Compression;
++using System.Runtime.InteropServices;
++using System.Runtime.Intrinsics.Arm;
++
++namespace RePKG.Application.Texture
++{
++    // A private intermediate only. The stock encoder remains in charge of export files.
++    // Forward scanlines to the OS-backed zlib stream, not a second image-sized buffer.
++    internal sealed class RenderPng : Stream
++    {
++        private readonly Stream sink;
++        private static readonly byte[] Idat = { 73, 68, 65, 84 };
++
++        private RenderPng(Stream sink) { this.sink = sink; }
++
++        public static void WriteImage(Stream output, byte[] rgba, int width, int height)
++        {
++            var png = new RenderPng(output);
++            output.Write(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 });
++            var header = new byte[13];
++            BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(), width);
++            BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), height);
++            header[8] = 8;
++            header[9] = 6;
++            png.Chunk(new byte[] { 73, 72, 68, 82 }, header);
++            using (var zip = new ZLibStream(png, CompressionLevel.NoCompression, true))
++            {
++                int stride = checked(width * 4);
++                for (int y = 0; y < height; ++y)
++                {
++                    zip.WriteByte(0);
++                    zip.Write(rgba, y * stride, stride);
++                }
++            }
++            png.Chunk(new byte[] { 73, 69, 78, 68 }, ReadOnlySpan<byte>.Empty);
++        }
++
++        private static uint Update(uint crc, ReadOnlySpan<byte> data)
++        {
++            if (Crc32.Arm64.IsSupported)
++            {
++                var words = MemoryMarshal.Cast<byte, ulong>(data);
++                foreach (var word in words) crc = Crc32.Arm64.ComputeCrc32(crc, word);
++                data = data.Slice(words.Length * 8);
++                foreach (var b in data) crc = Crc32.ComputeCrc32(crc, b);
++                return crc;
++            }
++            foreach (var b in data)
++            {
++                crc ^= b;
++                for (var i = 0; i < 8; ++i) crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0U : 0xedb88320U);
++            }
++            return crc;
++        }
++
++        private void Chunk(byte[] tag, ReadOnlySpan<byte> block)
++        {
++            Span<byte> word = stackalloc byte[4];
++            BinaryPrimitives.WriteInt32BigEndian(word, block.Length);
++            sink.Write(word);
++            sink.Write(tag);
++            sink.Write(block);
++            BinaryPrimitives.WriteUInt32BigEndian(word, ~Update(Update(uint.MaxValue, tag), block));
++            sink.Write(word);
++        }
++
++        public override void Write(byte[] data, int offset, int count) => Write(data.AsSpan(offset, count));
++        public override void Write(ReadOnlySpan<byte> data) { if (!data.IsEmpty) Chunk(Idat, data); }
++        public override void Flush() => sink.Flush();
++        public override bool CanRead => false;
++        public override bool CanSeek => false;
++        public override bool CanWrite => true;
++        public override long Length => throw new NotSupportedException();
++        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
++        public override int Read(byte[] data, int offset, int count) => throw new NotSupportedException();
++        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
++        public override void SetLength(long value) => throw new NotSupportedException();
++    }
++}
+diff --git a/RePKG.Application/Texture/TexReader.cs b/RePKG.Application/Texture/TexReader.cs
+index 82a8c4b..39129f7 100644
+--- a/RePKG.Application/Texture/TexReader.cs
++++ b/RePKG.Application/Texture/TexReader.cs
+@@ -37,2 +37,4 @@ namespace RePKG.Application.Texture
+
++        public bool StreamAnimations { get; set; }
++
+         public ITex ReadFrom(BinaryReader reader)
+@@ -52,3 +54,14 @@ namespace RePKG.Application.Texture
+             tex.Header = _texHeaderReader.ReadFrom(reader);
+-            tex.ImagesContainer = _texImageContainerReader.ReadFrom(reader, tex.Header.Format);
++            if (StreamAnimations && tex.IsGif)
++            {
++                // The sprite table follows the images. Keep mipmaps compressed
++                // until we know which atlas is actually needed for each frame.
++                var lazyImages = new TexImageReader(new TexMipmapDecompressor()) { DecompressMipmapBytes = false };
++                tex.ImagesContainer = new TexImageContainerReader(lazyImages).ReadFrom(reader, tex.Header.Format);
++                if (!AnimationWriter.Supports(tex))
++                    foreach (var image in tex.ImagesContainer.Images)
++                        foreach (var mip in image.Mipmaps)
++                            new TexMipmapDecompressor().DecompressMipmap(mip);
++            }
++            else tex.ImagesContainer = _texImageContainerReader.ReadFrom(reader, tex.Header.Format);
+
+diff --git a/RePKG/Command/Extract.cs b/RePKG/Command/Extract.cs
+index 1fc19bd..ef257d4 100644
+--- a/RePKG/Command/Extract.cs
++++ b/RePKG/Command/Extract.cs
+@@ -32,3 +32,5 @@ namespace RePKG.Command
+         {
+-            _texReader = TexReader.Default;
++            var reader = TexReader.Default;
++            reader.StreamAnimations = true;
++            _texReader = reader;
+             _texJsonInfoGenerator = new TexJsonInfoGenerator();
+@@ -523,1 +525,13 @@ namespace RePKG.Command
++            if (!tex.IsGif && !tex.IsVideoTexture && tex.FirstImage.FirstMipmap.Format == MipmapFormat.RGBA8888)
++            {
++                WriteOutput(outputPath, overwrite, temp => AnimationWriter.SaveStill(tex, temp,
++                    _options.TexDirectory && _options.StaticFrame));
++                return;
++            }
++            if (tex.IsGif && AnimationWriter.Supports(tex))
++            {
++                WriteOutput(outputPath, overwrite, temp => AnimationWriter.Save(tex, temp));
++                return;
++            }
++
+             var resultImage = _texToImageConverter.ConvertToImage(tex);
