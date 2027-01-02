@@ -144,11 +144,16 @@ struct ScenePackageIndex: Sendable {
             var remaining = entry.size
             while remaining > 0 {
                 try Task.checkCancellation()
-                guard let chunk = try handle.read(upToCount: Int(min(remaining, 1_048_576))), !chunk.isEmpty else {
-                    throw Invalid.unsupported
+                // FileHandle can keep bridged NSData alive through the following
+                // render on a worker thread. Release each chunk before reading more.
+                let consumed = try autoreleasepool { () throws -> Int64 in
+                    guard let chunk = try handle.read(upToCount: Int(min(remaining, 1_048_576))), !chunk.isEmpty else {
+                        throw Invalid.unsupported
+                    }
+                    try out.write(contentsOf: chunk)
+                    return Int64(chunk.count)
                 }
-                try out.write(contentsOf: chunk)
-                remaining -= Int64(chunk.count)
+                remaining -= consumed
             }
             written += 1
         }
